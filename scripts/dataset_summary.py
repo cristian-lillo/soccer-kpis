@@ -2,8 +2,13 @@
 
 import json
 
-from config import paths
+import pandas as pd
+from socceraction.data.statsbomb import StatsBombLoader
+from tqdm import tqdm
+
+from config import paths, tournaments
 from config.tournaments import ALL_TOURNAMENTS
+from scripts.utils import get_min_minutes_threshold
 
 
 def main() -> None:
@@ -42,6 +47,34 @@ def main() -> None:
     print(f"Partidos: {len(match_ids)}")
     print(f"Jugadores: {len(player_ids)}")
     print(f"Eventos: {event_count}")
+
+    print_players_by_competition()
+
+
+def print_players_by_competition() -> None:
+    """Print the players who played in each competition and those above its minimum playing time."""
+    SBL = StatsBombLoader(getter="local", root=str(paths.STATSBOMB_DIR))
+    rows = []
+
+    for tournament in tqdm(ALL_TOURNAMENTS, desc="Counting players by competition", ncols=150):
+        match_ids = tournaments.get_all_match_ids(tournament)
+        players_df = pd.concat([SBL.players(game_id=match_id) for match_id in match_ids], ignore_index=True)
+
+        # Add the minutes of each player across all matches, even if the player changed teams
+        minutes_by_player = players_df.groupby("player_id")["minutes_played"].sum()
+        min_minutes = get_min_minutes_threshold(tournament)
+
+        rows.append(
+            {
+                "Competencia": tournament["display_name"],
+                "Jugadores": int((minutes_by_player > 0).sum()),
+                "Minutos mínimos": min_minutes,
+                "Jugadores sobre el mínimo": int((minutes_by_player >= min_minutes).sum()),
+            }
+        )
+
+    print()
+    print(pd.DataFrame(rows).to_string(index=False))
 
 
 if __name__ == "__main__":
