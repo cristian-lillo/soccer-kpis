@@ -237,6 +237,33 @@ def calculate_metric_for_player_dataset(
     return len(filtered_dataset.events)
 
 
+def calculate_generic_metric_for_dataset(
+    dataset: EventDataset,
+    event_name: str | None = None,
+    qualifier_type: type[Qualifier] | None = None,
+) -> int:
+    """
+    Count the number of specific generic events for a dataset.
+
+    Args:
+        dataset: The specific player's event dataset.
+        event_name: Name of a generic event to filter for (e.g., "Foul Won", "Offside").
+        qualifier_type: Boolean qualifier the event must have set to True (e.g., CounterAttackQualifier).
+
+    Returns:
+        The count of the specified event.
+    """
+    filtered_dataset = dataset.filter(
+        lambda event: (
+            event.period.id != 5
+            and (event_name is None or (event.event_type == EventType.GENERIC and event.event_name == event_name))
+            and (qualifier_type is None or bool(event.get_qualifier_value(qualifier_type)))  # type: ignore
+        )
+    )
+
+    return len(filtered_dataset.events)
+
+
 def get_match_goals(dataset: EventDataset) -> list[tuple[Time, str]]:
     """
     Get the time and the scoring team of each goal in a match, including own goals.

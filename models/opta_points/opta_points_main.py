@@ -246,7 +246,6 @@ def count_penalties_saved(dataset: EventDataset) -> dict[str, int]:
 
 def extract_player_metrics(
     dataset: EventDataset,
-    match_events_df: pd.DataFrame,
     players_info_df: pd.DataFrame,
     player_positions_dict: dict[str, str],
 ) -> dict[str, dict[str, str | int]]:
@@ -255,7 +254,6 @@ def extract_player_metrics(
 
     Args:
         dataset: The event dataset.
-        match_events_df: DataFrame containing all events in the match.
         players_info_df: DataFrame containing player information.
         player_positions_dict: A dictionary mapping player names to their position category.
 
@@ -277,7 +275,6 @@ def extract_player_metrics(
                 False if not hasattr(event.player, "name") else event.player.name == player_name
             )
         )
-        player_df = match_events_df.loc[match_events_df["player"] == player_name]
 
         # Get nickname, team and minutes from players_info_df
         player_nickname = players_info_df.at[idx, "nickname"]
@@ -361,7 +358,7 @@ def extract_player_metrics(
         )
 
         # Fouls won (FW)
-        fouls_won = len(player_df.loc[(player_df["event_type"] == "GENERIC:Foul Won")])
+        fouls_won = players.calculate_generic_metric_for_dataset(player_dataset, event_name="Foul Won")
 
         # Fouls conceded (FC)
         fouls_conceded = players.calculate_metric_for_player_dataset(
@@ -512,13 +509,13 @@ def get_match_opta_points(match_id: int) -> pd.DataFrame:
     """
     # Load players info and match data
     players_info_df = players.get_players_info(match_id)
-    dataset, player_events_df = players.load_match_data(match_id)
+    dataset, _ = players.load_match_data(match_id)
 
     # Get player positions
     player_positions_dict = categorize_players_by_position(dataset)
 
     # Extract player metrics
-    player_metrics = extract_player_metrics(dataset, player_events_df, players_info_df, player_positions_dict)
+    player_metrics = extract_player_metrics(dataset, players_info_df, player_positions_dict)
 
     # Calculate Opta Points for players
     opta_points_df = calculate_opta_points_for_players(player_metrics)
