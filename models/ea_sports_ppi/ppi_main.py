@@ -8,6 +8,7 @@ import pandas as pd
 from kloppy.domain import (
     CardType,
     DuelResult,
+    DuelType,
     EventDataset,
     EventType,
     InterceptionResult,
@@ -55,7 +56,7 @@ INDEX_WEIGHTS = {"I1": 0.25, "I2": 0.375, "I3": 0.125, "I4": 0.125, "I5": 0.0625
 
 def calculate_tackle_win_ratio(team_dataset: EventDataset) -> float:
     """
-    Calculate the tackle win ratio for a team.
+    Calculate the tackle win ratio for a team: tackles won divided by tackles lost.
 
     Args:
         team_dataset: The event dataset containing team data.
@@ -63,20 +64,24 @@ def calculate_tackle_win_ratio(team_dataset: EventDataset) -> float:
     Returns:
         The tackle win ratio as a float rounded to two decimal places.
     """
-    total_duels = players.calculate_metric_for_player_dataset(
-        team_dataset,
-        EventType.DUEL,
-    )
-    successful_duels = players.calculate_metric_for_player_dataset(
+    won_tackles = players.calculate_metric_for_player_dataset(
         team_dataset,
         EventType.DUEL,
         DuelResult.WON,
+        DuelType.GROUND,
+    )
+    lost_tackles = players.calculate_metric_for_player_dataset(
+        team_dataset,
+        EventType.DUEL,
+        DuelResult.LOST,
+        DuelType.GROUND,
     )
 
-    if total_duels == 0:
-        return 0.0
+    # Handle division by zero: if no tackles were lost, return a ratio of 1.0
+    if lost_tackles == 0:
+        return 1.0
     else:
-        return round(successful_duels / total_duels, 2)
+        return round(won_tackles / lost_tackles, 2)
 
 
 def extract_player_metrics(
