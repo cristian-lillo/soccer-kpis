@@ -258,6 +258,7 @@ def extract_player_metrics(
             EventType.CARRY,
             CarryResult.COMPLETE,
         )
+        # StatsBomb carries are always complete in Kloppy, so this count is 0
         carry_failure = players.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.CARRY,
@@ -267,9 +268,11 @@ def extract_player_metrics(
             player_dataset,
             EventType.CLEARANCE,
         )
+        # StatsBomb clearances have no outcome, so their success is always missing and this count is 0
         clearance_success = len(
             player_events_df.loc[(player_events_df["event_type"] == "CLEARANCE") & (player_events_df["success"])]
         )
+        # StatsBomb clearances have no outcome, so their success is always missing and this count is 0
         clearance_failure = len(
             player_events_df.loc[(player_events_df["event_type"] == "CLEARANCE") & (~player_events_df["success"])]
         )
@@ -333,6 +336,7 @@ def extract_player_metrics(
             ],
             PassType.HIGH_PASS,
         )
+        # Launch is a Wyscout pass type without an equivalent in StatsBomb, so these counts are 0
         launch_success = players.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
