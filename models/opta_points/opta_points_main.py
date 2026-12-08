@@ -118,30 +118,20 @@ def count_player_offsides(dataset: EventDataset, match_events_df: pd.DataFrame) 
     return player_offsides
 
 
-def get_team_conceded_goals(match_events_df: pd.DataFrame) -> dict[str, int]:
+def get_team_conceded_goals(dataset: EventDataset) -> dict[str, int]:
     """
-    Obtain goals conceded for each team.
+    Obtain goals conceded for each team, including its own goals.
 
     Args:
-        match_events_df: DataFrame containing all events in the match.
+        dataset: The event dataset.
 
     Returns:
         A dictionary mapping team names to their goals conceded.
     """
-    teams_goals_conceded = {}
-    teams = match_events_df["team"].unique()
+    home_team, away_team = (team.name for team in dataset.metadata.teams)
+    teams_goals = players.get_teams_goals(dataset)
 
-    for team in teams:
-        goals_conceded = len(
-            match_events_df.loc[
-                (match_events_df["team"] != team)
-                & (match_events_df["event_type"] == "SHOT")
-                & (match_events_df["result"] == "GOAL")
-            ]
-        )
-        teams_goals_conceded[team] = goals_conceded
-
-    return teams_goals_conceded
+    return {home_team: teams_goals[away_team], away_team: teams_goals[home_team]}
 
 
 def count_penalties_won(match_events_df: pd.DataFrame) -> dict[str, int]:
@@ -207,7 +197,7 @@ def extract_player_metrics(
 
     # Execute helper functions
     offsides_mapping = count_player_offsides(dataset, match_events_df)
-    team_goals_conceded = get_team_conceded_goals(match_events_df)
+    team_goals_conceded = get_team_conceded_goals(dataset)
     penalties_won_mapping = count_penalties_won(match_events_df)
 
     for idx, player_name in enumerate(players_info_df["player_name"]):

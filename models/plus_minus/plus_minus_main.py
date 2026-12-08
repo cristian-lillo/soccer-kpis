@@ -6,7 +6,7 @@ import warnings
 from datetime import timedelta
 
 import pandas as pd
-from kloppy.domain import EventDataset
+from kloppy.domain import EventDataset, Time
 from tqdm import tqdm
 
 from config import paths, players, tournaments
@@ -24,129 +24,47 @@ warnings.filterwarnings(
 )
 
 
-def get_match_start_and_end_times(dataset: EventDataset) -> tuple[str, str]:
-    """Retrieve the start and end times of a match from the dataset."""
-    periods = dataset.metadata.periods
-    return str(periods[0].start_time), str(periods[-1].end_time)
-
-
 def convert_timedelta_to_minutes(duration: timedelta) -> int:
     """Convert a timedelta object to total minutes, rounding up if seconds are 30 or more."""
     minutes, seconds = divmod(duration.seconds, 60)
     return minutes + 1 if seconds >= 30 else minutes
 
 
-def get_period_duration(dataset: EventDataset) -> dict[str, int]:
+def get_periods_duration(dataset: EventDataset) -> dict[str, int]:
     """ "Retrieve the duration of each period in a match, converting to total minutes."""
     periods = dataset.metadata.periods
     durations = {f"{period.id}": period.duration for period in periods}
     return {f"{key}": convert_timedelta_to_minutes(duration) for key, duration in durations.items()}
 
 
-def convert_time_str_to_minutes(dataset, time_str: str) -> int:
+def convert_time_to_minutes(dataset: EventDataset, time: Time) -> int:
     """
-    Convert a time string in the format "P#T##:##" to minutes.
-
-    Parameters:
-    - dataset: The event dataset for the match.
-    - time_str: The time string to convert.
-
-    Returns:
-        The total number of minutes represented by the time string.
-    """
-    period_durations = get_period_duration(dataset)
-
-    current_period = int(time_str[1])
-    minutes, seconds = map(int, time_str[3:].split(":"))
-
-    previous_period_minutes = sum(period_durations.get(str(period_id), 0) for period_id in range(1, current_period))
-
-    if current_period == 5:
-        return previous_period_minutes  # Don't add extra minutes for penalty shootouts
-    else:
-        return previous_period_minutes + minutes + (1 if seconds >= 30 else 0)
-
-
-def calculate_segment_duration(dataset: EventDataset, start_time: str, end_time: str) -> int:
-    """Calculate the duration of a match segment in minutes, given start and end times."""
-    start_minutes = convert_time_str_to_minutes(dataset, start_time)
-    end_minutes = convert_time_str_to_minutes(dataset, end_time)
-    duration = end_minutes - start_minutes
-    return duration if duration > 0 else 1
-
-
-def divide_match_in_segments(dataset: EventDataset, match_events_df: pd.DataFrame) -> dict[str, dict]:
-    """
-    Divide a match into segments based on events like substitutions and red cards.
+    Convert a match time to minutes since kick-off, considering the duration of previous periods.
 
     Args:
-        dataset (EventDataset): The event dataset for the match.
-        match_events_df (pd.DataFrame): DataFrame containing match events.
+        dataset: The event dataset for the match.
+        time: The match time to convert.
 
     Returns:
-        A dictionary where keys are segment identifiers and values are dictionaries containing segment details.
+        The total number of minutes represented by the match time.
     """
-    home_team: str = dataset.metadata.teams[0].name
-    away_team: str = dataset.metadata.teams[1].name
+    periods_duration = get_periods_duration(dataset)
 
-    match_start, match_end = get_match_start_and_end_times(dataset)
-    event_times = {match_start, match_end}
-    segments = {}
+    current_period = int(time.period.id)
+    previous_periods_minutes = sum(periods_duration.get(str(i), 0) for i in range(1, current_period))
 
-    substitutions = match_events_df.loc[match_events_df["event_type"] == "SUBSTITUTION", "time"]
-    red_cards = match_events_df.loc[
-        (match_events_df["event_type"] == "CARD") & (match_events_df["card_type"] == "RED"), "time"
-    ]
-    player_off = match_events_df.loc[match_events_df["event_type"] == "PLAYER_OFF", "time"]
-    player_on = match_events_df.loc[match_events_df["event_type"] == "PLAYER_ON", "time"]
-
-    event_times.update(substitutions)
-    event_times.update(red_cards)
-    event_times.update(player_off)
-    event_times.update(player_on)
-
-    sorted_event_times = sorted(event_times)
-    for i in range(len(sorted_event_times) - 1):
-        start_time = sorted_event_times[i]
-        end_time = sorted_event_times[i + 1]
-        segment_key = f"{start_time} - {end_time}"
-        segments[segment_key] = {
-            "start_time": start_time,
-            "end_time": end_time,
-            "duration": calculate_segment_duration(dataset, start_time, end_time),
-            "goals": match_events_df.loc[
-                (match_events_df["time"] >= start_time)
-                & (match_events_df["time"] < end_time)
-                & (match_events_df["event_type"] == "SHOT")
-                & (match_events_df["success"]),
-                ["team", "time"],
-            ].to_dict(orient="records"),
-            "home_goals": len(
-                match_events_df.loc[
-                    (match_events_df["time"] >= start_time)
-                    & (match_events_df["time"] < end_time)
-                    & (match_events_df["event_type"] == "SHOT")
-                    & (match_events_df["success"])
-                    & (match_events_df["team"] == home_team)
-                ]
-            ),
-            "away_goals": len(
-                match_events_df.loc[
-                    (match_events_df["time"] >= start_time)
-                    & (match_events_df["time"] < end_time)
-                    & (match_events_df["event_type"] == "SHOT")
-                    & (match_events_df["success"])
-                    & (match_events_df["team"] == away_team)
-                ]
-            ),
-        }
-
-    return segments
+    if current_period == 5:
+        return previous_periods_minutes  # Don't add extra minutes for penalty shootouts
+    else:
+        return previous_periods_minutes + convert_timedelta_to_minutes(time.timestamp)
 
 
-def get_player_start_and_end_times(dataset: EventDataset, player_name: str) -> tuple:
+def get_player_on_pitch_times(
+    dataset: EventDataset,
+    player_name: str,
+) -> tuple[Time | None, Time | None]:
     """
-    Determine the start and end times of a player's participation in the match.
+    Determine the times when a player entered and left the pitch.
 
     Args:
         dataset: The event dataset containing player position data.
@@ -155,8 +73,6 @@ def get_player_start_and_end_times(dataset: EventDataset, player_name: str) -> t
     Returns:
         A tuple containing the start and end times of the player's participation.
     """
-    periods_duration = get_period_duration(dataset)
-
     player_start_time = None
     player_end_time = None
 
@@ -171,85 +87,63 @@ def get_player_start_and_end_times(dataset: EventDataset, player_name: str) -> t
                     if player_end_time is None or end_time > player_end_time:
                         player_end_time = end_time
 
-    # Convert start and end times to minutes, considering previous period durations
-    if player_start_time is not None:
-        current_period = int(player_start_time.period.id)
-        previous_periods_minutes = sum(periods_duration.get(str(i), 0) for i in range(1, current_period))
-        start_minutes_in_period = convert_timedelta_to_minutes(player_start_time.timestamp)
-        player_start_time = previous_periods_minutes + start_minutes_in_period
-    if player_end_time is not None:
-        current_period = int(player_end_time.period.id)
-        previous_periods_minutes = sum(periods_duration.get(str(i), 0) for i in range(1, current_period))
-        end_minutes_in_period = convert_timedelta_to_minutes(player_end_time.timestamp)
-        player_end_time = previous_periods_minutes + (end_minutes_in_period if current_period != 5 else 0)
-
     return player_start_time, player_end_time
 
 
 def calculate_plus_minus_score(
-    dataset: EventDataset,
-    match_segments: dict[str, dict],
-    player_name: str,
+    match_goals: list[tuple[Time, str]],
+    player_start_time: Time | None,
+    player_end_time: Time | None,
     team: str,
 ) -> float:
     """
-    Calculate the plus-minus score for a player based on match segments.
+    Calculate the plus-minus score for a player: goals scored minus goals conceded by the player's team
+    while the player was on the pitch.
 
     Args:
-        dataset (EventDataset): The event dataset for the match.
-        match_segments (dict): A dictionary containing match segments.
-        player_name (str): The name of the player.
+        match_goals (list): The time and scoring team of each goal in the match.
+        player_start_time (Time): The time when the player entered the pitch.
+        player_end_time (Time): The time when the player left the pitch.
         team (str): The name of the player's team.
 
     Returns:
         float: The plus-minus score for the player.
     """
-    home_team: str = dataset.metadata.teams[0].name
-
-    player_start_time, player_end_time = get_player_start_and_end_times(dataset, player_name)
-
     plus_minus_score = 0.0
 
     if player_start_time is None or player_end_time is None:
         return plus_minus_score
 
-    for segment_info in match_segments.values():
-        segment_start_time = convert_time_str_to_minutes(dataset, segment_info["start_time"])
-        segment_end_time = convert_time_str_to_minutes(dataset, segment_info["end_time"])
-
-        if segment_start_time < player_end_time and segment_end_time > player_start_time:
-            if team == home_team:
-                plus_minus_score += segment_info["home_goals"] - segment_info["away_goals"]
-            else:
-                plus_minus_score += segment_info["away_goals"] - segment_info["home_goals"]
+    for goal_time, scoring_team in match_goals:
+        # Kloppy times support "<" but not "<=": the player was on the pitch if start <= goal < end
+        if not goal_time < player_start_time and goal_time < player_end_time:
+            plus_minus_score += 1 if scoring_team == team else -1
 
     return plus_minus_score
 
 
 def calculate_match_plus_minus_scores(
     dataset: EventDataset,
-    match_segments: dict[str, dict],
+    match_goals: list[tuple[Time, str]],
     players_info_df: pd.DataFrame,
 ) -> pd.DataFrame:
     plus_minus_df = players_info_df.copy()
 
-    for player in players_info_df["player_name"]:
-        team: str = players_info_df.loc[players_info_df["player_name"] == player, "team_name"].values[0]  # type: ignore
-        plus_minus_df.loc[plus_minus_df["player_name"] == player, "plus_minus_score"] = calculate_plus_minus_score(
-            dataset,
-            match_segments,
-            player,
-            team,
+    for index, row in plus_minus_df.iterrows():
+        player_start_time, player_end_time = get_player_on_pitch_times(dataset, row["player_name"])
+
+        plus_minus_df.at[index, "plus_minus_score"] = calculate_plus_minus_score(
+            match_goals,
+            player_start_time,
+            player_end_time,
+            row["team_name"],
         )
+        plus_minus_df.at[index, "start_time"] = convert_time_to_minutes(dataset, player_start_time)  # type: ignore
+        plus_minus_df.at[index, "end_time"] = convert_time_to_minutes(dataset, player_end_time)  # type: ignore
 
     plus_minus_df = plus_minus_df.sort_values(by="plus_minus_score", ascending=False).reset_index(drop=True)
     plus_minus_df.insert(0, "rank", range(1, len(plus_minus_df) + 1))
-
-    for index, row in plus_minus_df.iterrows():
-        player_name = row["player_name"]
-        player_start_time, player_end_time = get_player_start_and_end_times(dataset, player_name)
-        plus_minus_df.at[index, "start_time"] = int(player_start_time)
-        plus_minus_df.at[index, "end_time"] = int(player_end_time)
+    plus_minus_df = plus_minus_df.astype({"start_time": int, "end_time": int})
 
     plus_minus_df.rename(columns={"player_name": "player", "team_name": "team"}, inplace=True)
 
@@ -267,11 +161,11 @@ def get_match_plus_minus_scores(match_id: int) -> pd.DataFrame:
         DataFrame containing Plus-Minus scores for each player in the match.
     """
     players_info_df = players.get_players_info(match_id)
-    dataset, match_events_df = players.load_match_data(match_id)
+    dataset, _ = players.load_match_data(match_id)
 
-    match_segments = divide_match_in_segments(dataset, match_events_df)
+    match_goals = players.get_match_goals(dataset)
 
-    plus_minus_df = calculate_match_plus_minus_scores(dataset, match_segments, players_info_df)
+    plus_minus_df = calculate_match_plus_minus_scores(dataset, match_goals, players_info_df)
 
     return plus_minus_df
 

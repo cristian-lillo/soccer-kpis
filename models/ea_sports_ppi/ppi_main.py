@@ -175,6 +175,7 @@ def extract_team_metrics(
         A dictionary mapping team names to their metrics.
     """
     team_metrics = {}
+    teams_goals = players.get_teams_goals(dataset)
 
     for team in dataset.metadata.teams:
         # Get specific team event data
@@ -186,11 +187,7 @@ def extract_team_metrics(
         )
 
         # Get team metrics
-        goals = players.calculate_metric_for_player_dataset(
-            team_dataset,
-            EventType.SHOT,
-            ShotResult.GOAL,
-        )
+        goals = teams_goals[team_name]
         yellow_cards = players.calculate_metric_for_player_dataset(
             team_dataset,
             EventType.CARD,

@@ -10,6 +10,8 @@ from kloppy.domain import (
     EventType,
     Qualifier,
     ResultType,
+    ShotResult,
+    Time,
 )
 from socceraction.data.statsbomb import StatsBombLoader
 
@@ -233,3 +235,47 @@ def calculate_metric_for_player_dataset(
     )
 
     return len(filtered_dataset.events)
+
+
+def get_match_goals(dataset: EventDataset) -> list[tuple[Time, str]]:
+    """
+    Get the time and the scoring team of each goal in a match, including own goals.
+
+    Args:
+        dataset: The event dataset of the match.
+
+    Returns:
+        A list of tuples with the time of the goal and the name of the scoring team.
+    """
+    home_team, away_team = dataset.metadata.teams
+    match_goals = []
+
+    for event in dataset.events:
+        if event.period.id == 5 or event.event_type != EventType.SHOT:
+            continue
+
+        if event.result == ShotResult.GOAL:  # type: ignore
+            match_goals.append((event.time, event.team.name))
+        elif event.result == ShotResult.OWN_GOAL:  # type: ignore
+            opponent_team = away_team if event.team == home_team else home_team
+            match_goals.append((event.time, opponent_team.name))
+
+    return match_goals
+
+
+def get_teams_goals(dataset: EventDataset) -> dict[str, int]:
+    """
+    Count the goals scored by each team in a match, including the own goals of the opponent.
+
+    Args:
+        dataset: The event dataset of the match.
+
+    Returns:
+        A dictionary mapping team names to their goals.
+    """
+    teams_goals = {team.name: 0 for team in dataset.metadata.teams}
+
+    for _, scoring_team in get_match_goals(dataset):
+        teams_goals[scoring_team] += 1
+
+    return teams_goals
