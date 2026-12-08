@@ -228,8 +228,7 @@ def save_comparison_tables(
 def _latex_value(value: float | None, decimals: int = 3) -> str:
     if value is None or pd.isna(value):
         return "---"
-    text = f"{float(value):.{decimals}f}"
-    return text.rstrip("0").rstrip(".")
+    return f"{float(value):.{decimals}f}"
 
 
 def _matrix_to_latex_tabular(
@@ -243,11 +242,14 @@ def _matrix_to_latex_tabular(
         f"        \\textbf{{{title}}} & " + " & ".join(labels) + " \\\\ \\hline",
     ]
 
-    for row_label in labels:
+    for row_index, row_label in enumerate(labels):
         row_values = [row_label]
-        for col_label in labels:
-            if row_label == col_label:
+        for col_index, col_label in enumerate(labels):
+            if row_index == col_index:
                 row_values.append("---")
+            elif col_index > row_index:
+                # The matrix is symmetric, so the upper triangle is left empty to avoid repeated values
+                row_values.append("")
             else:
                 row_values.append(_latex_value(matrix.loc[row_label, col_label]))
         lines.append("        " + " & ".join(row_values) + " \\\\")
