@@ -21,7 +21,7 @@ from models.pentagonal import pentagonal_main
 from models.playerank import playerank_main
 from models.plus_minus import plus_minus_main
 from models.vaep import vaep_main
-from scripts import plots
+from scripts import comparisons, plots
 
 EVALUATION_MODELS_INFO = {
     "plus_minus": {
@@ -114,21 +114,21 @@ def main():
                 evaluation_models=EVALUATION_MODELS_INFO,
             )
 
-            # comparisons.generate_comparison_tables(
-            #     EVALUATION_MODELS_INFO,
-            #     selected_tournaments,
-            #     per_90=per_90,
-            #     top_k=10,
-            #     save_plots=True,
-            #     format=format,
-            # )
+            comparisons.generate_comparison_tables(
+                EVALUATION_MODELS_INFO,
+                selected_tournaments,
+                per_90=per_90,
+                top_k=10,
+                save_plots=True,
+                format=format,
+            )
 
-        # comparisons.generate_latex_comparison_tables(
-        #     EVALUATION_MODELS_INFO,
-        #     selected_tournaments,
-        #     top_k=10,
-        #     output_filename="comparison_tables_total.tex",
-        # )
+        comparisons.generate_latex_comparison_tables(
+            EVALUATION_MODELS_INFO,
+            selected_tournaments,
+            top_k=10,
+            output_filename="comparison_tables_total.tex",
+        )
 
 
 if __name__ == "__main__":
