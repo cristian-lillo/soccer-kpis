@@ -4,6 +4,7 @@ import pandas as pd
 from kloppy.domain import (
     CardType,
     CarryResult,
+    CounterAttackQualifier,
     DuelResult,
     DuelType,
     EventDataset,
@@ -272,7 +273,12 @@ def extract_player_metrics(
         clearance_failure = len(
             player_events_df.loc[(player_events_df["event_type"] == "CLEARANCE") & (~player_events_df["success"])]
         )
-        counter_attack = len(player_events_df.loc[player_events_df["is_counter_attack"]])
+        # Actions in a StatsBomb "From Counter" play pattern; generic events such as ball receipts are
+        # excluded because they are not actions in the Wyscout data used to train the weights
+        counter_attack = players.calculate_generic_metric_for_dataset(
+            player_dataset.filter(lambda event: event.event_type != EventType.GENERIC),
+            qualifier_type=CounterAttackQualifier,
+        )
         interception = players.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.INTERCEPTION,
