@@ -7,7 +7,7 @@ import pandas as pd
 
 from config import paths, tournaments
 from scripts import plots
-from scripts.utils import get_min_minutes_threshold, normalize_performance_scores
+from scripts.utils import aggregate_player_scores, get_min_minutes_threshold, normalize_performance_scores
 
 TOP10_OUTSIDE_CATEGORY = 11
 
@@ -92,7 +92,7 @@ def build_comparison_tables_for_tournament(
         for file in model_output_directory.glob(f"{tournament_label}_*.csv"):
             print(f"[{function_label}] {tournament_label} | {model_display_name}")
 
-            df = pd.read_csv(file)
+            df = aggregate_player_scores(pd.read_csv(file), performance_score_column)
             df = df[df["minutes_played"] >= min_minutes].copy()
 
             normalized_df = normalize_performance_scores(

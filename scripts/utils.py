@@ -18,6 +18,21 @@ def filter_players_by_minutes(
     return df[df["minutes_played"] >= get_min_minutes_threshold(tournament)].copy()
 
 
+def aggregate_player_scores(df: pd.DataFrame, performance_score_column: str) -> pd.DataFrame:
+    """
+    Combine into a single row the scores of a player who played for more than one team in a tournament.
+
+    Players are grouped by their full name, since different players can share the same nickname.
+    """
+    return df.groupby(["player", "nickname"], as_index=False).agg(
+        {
+            performance_score_column: "sum",
+            "minutes_played": "sum",
+            "matches_played": "sum",
+        }
+    )
+
+
 def normalize_performance_scores(
     df: pd.DataFrame,
     performance_score_column: str,

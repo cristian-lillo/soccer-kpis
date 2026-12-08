@@ -6,7 +6,7 @@ import pandas as pd
 from matplotlib.colors import BoundaryNorm, ListedColormap
 
 from config import paths, tournaments
-from scripts.utils import filter_players_by_minutes, normalize_performance_scores
+from scripts.utils import aggregate_player_scores, filter_players_by_minutes, normalize_performance_scores
 
 TOP10_OUTSIDE_CATEGORY = 11
 
@@ -34,7 +34,7 @@ def generate_plots_for_score_per_match(
         for model, model_info in evaluation_models.items():
             for file in model_info["output_directory"].glob(f"{tournament_label}_*.csv"):
                 print(f"[{plot_label}] {tournament_label} | {model_info['display_name']}")
-                df = pd.read_csv(file)
+                df = aggregate_player_scores(pd.read_csv(file), model_info["performance_score"])
                 if per_90:
                     df = filter_players_by_minutes(df, tournament)
                 normalized_df = normalize_performance_scores(df, model_info["performance_score"], per_90=per_90)
@@ -87,7 +87,7 @@ def generate_plots_for_model_scores(
         for model, model_info in evaluation_models.items():
             for file in model_info["output_directory"].glob(f"{tournament_label}_*.csv"):
                 print(f"[{plot_label}] {tournament_label} | {model_info['display_name']}")
-                df = pd.read_csv(file)
+                df = aggregate_player_scores(pd.read_csv(file), model_info["performance_score"])
                 if per_90:
                     df = filter_players_by_minutes(df, tournament)
                 normalized_df = normalize_performance_scores(df, model_info["performance_score"], per_90=per_90)
