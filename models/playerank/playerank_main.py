@@ -127,7 +127,7 @@ def extract_player_metrics(
             DuelType.LOOSE_BALL,
         )
 
-        # Foul metrics
+        # Foul metrics (Kloppy stores the card of a foul as a qualifier of the foul committed)
         foul_committed = players.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.FOUL_COMMITTED,
@@ -135,17 +135,17 @@ def extract_player_metrics(
         foul_commited_first_yellow = players.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.FOUL_COMMITTED,
-            card_filter=CardType.FIRST_YELLOW,
+            qualifier_filter=CardType.FIRST_YELLOW,
         )
         foul_commited_second_yellow = players.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.FOUL_COMMITTED,
-            card_filter=CardType.SECOND_YELLOW,
+            qualifier_filter=CardType.SECOND_YELLOW,
         )
         foul_commited_red = players.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.FOUL_COMMITTED,
-            card_filter=CardType.RED,
+            qualifier_filter=CardType.RED,
         )
 
         # Set piece metrics
