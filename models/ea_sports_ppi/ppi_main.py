@@ -91,7 +91,7 @@ def extract_player_metrics(
         players_info_df: DataFrame containing player information.
 
     Returns:
-        A dictionary mapping player nicknames to their metrics.
+        A dictionary mapping player names to their metrics.
     """
     player_metrics = {}
 
@@ -110,7 +110,7 @@ def extract_player_metrics(
         )
 
         # Get nickname, team and minutes from players_info_df
-        player_nickname = players_info_df.at[idx, "nickname"] or player_name
+        player_nickname = players_info_df.at[idx, "nickname"]
         player_team = players_info_df.at[idx, "team_name"]
         player_minutes = players_info_df.at[idx, "minutes_played"]
         opponent_team = teams[teams != player_team].item()
@@ -144,7 +144,8 @@ def extract_player_metrics(
             PassResult.COMPLETE,
         )
 
-        player_metrics[player_nickname] = {
+        player_metrics[player_name] = {
+            "nickname": player_nickname,
             "team": player_team,
             "opponent_team": opponent_team,
             "position": players_position_dict[player_name],
@@ -228,7 +229,7 @@ def calculate_players_performance_index(player_metrics: dict[str, dict], team_me
     Calculate the Player Performance Index (PPI) for each player based on their metrics and team metrics.
 
     Args:
-        player_metrics: A dictionary mapping player nicknames to their metrics.
+        player_metrics: A dictionary mapping player names to their metrics.
         team_metrics: A dictionary mapping team names to their metrics.
 
     Returns:
@@ -294,6 +295,7 @@ def calculate_players_performance_index(player_metrics: dict[str, dict], team_me
         ppi_list.append(
             {
                 "player": player,
+                "nickname": metrics["nickname"],
                 "team": metrics["team"],
                 "position": metrics["position"],
                 "index_score": player_index,
@@ -364,6 +366,7 @@ def get_tournament_ppi_scores(tournament: dict) -> pd.DataFrame:
         columns=[
             "rank",
             "player",
+            "nickname",
             "team",
             "position",
             "index_score",
@@ -398,7 +401,7 @@ def get_tournament_ppi_scores(tournament: dict) -> pd.DataFrame:
     # Aggregate PPI scores for players across all matches in the tournament
     tournament_ppi_df = (
         all_matches_ppi_df.groupby(
-            ["player", "team"],
+            ["player", "nickname", "team"],
             as_index=False,
         )
         .agg(
@@ -421,8 +424,8 @@ def get_tournament_ppi_scores(tournament: dict) -> pd.DataFrame:
     tournament_ppi_df.insert(0, "rank", range(1, len(tournament_ppi_df) + 1))
 
     # Add matches played column
-    player_team_counts = all_matches_ppi_df.value_counts(["player", "team"]).reset_index(name="matches_played")
-    tournament_ppi_df = pd.merge(tournament_ppi_df, player_team_counts, how="left", on=["player", "team"])
+    player_team_counts = all_matches_ppi_df.value_counts(["player", "nickname", "team"]).reset_index(name="matches_played")
+    tournament_ppi_df = pd.merge(tournament_ppi_df, player_team_counts, how="left", on=["player", "nickname", "team"])
 
     # Save tournament PPI scores to CSV
     tournament_filename = paths.EA_SPORTS_PPI_OUTPUT_DIR / f"{tournament['label']}_ppi_scores.csv"

@@ -220,7 +220,7 @@ def extract_player_metrics(
         player_df = match_events_df.loc[match_events_df["player"] == player_name]
 
         # Get nickname, team and minutes from players_info_df
-        player_nickname = players_info_df.at[idx, "nickname"] or player_name
+        player_nickname = players_info_df.at[idx, "nickname"]
         player_team = players_info_df.at[idx, "team_name"]
         player_minutes = players_info_df.at[idx, "minutes_played"]
 
@@ -348,7 +348,8 @@ def extract_player_metrics(
             qualifier_filter=[GoalkeeperActionType.SAVE, SetPieceType.PENALTY],
         )
 
-        player_metrics[player_nickname] = {
+        player_metrics[player_name] = {
+            "nickname": player_nickname,
             "team": player_team,
             "position": player_positions_dict[player_name],
             "minutes_played": player_minutes,
@@ -408,6 +409,7 @@ def calculate_opta_points_for_players(player_metrics: dict) -> pd.DataFrame:
         opta_points_list.append(
             {
                 "player": player,
+                "nickname": metrics["nickname"],
                 "team": metrics["team"],
                 "position": metrics["position"],
                 "opta_points": player_points,
@@ -486,6 +488,7 @@ def get_tournament_opta_points(tournament: dict) -> pd.DataFrame:
         columns=[
             "rank",
             "player",
+            "nickname",
             "team",
             "position",
             "opta_points",
@@ -532,7 +535,7 @@ def get_tournament_opta_points(tournament: dict) -> pd.DataFrame:
     # Aggregate Opta Points for players across all matches in the tournament
     tournament_opta_points_df = (
         all_matches_opta_points_df.groupby(
-            ["player", "team"],
+            ["player", "nickname", "team"],
             as_index=False,
         )
         .agg(
@@ -569,9 +572,9 @@ def get_tournament_opta_points(tournament: dict) -> pd.DataFrame:
     tournament_opta_points_df.insert(0, "rank", range(1, len(tournament_opta_points_df) + 1))
 
     # Add matches played column
-    player_team_counts = all_matches_opta_points_df.value_counts(["player", "team"]).reset_index(name="matches_played")
+    player_team_counts = all_matches_opta_points_df.value_counts(["player", "nickname", "team"]).reset_index(name="matches_played")
     tournament_opta_points_df = pd.merge(
-        tournament_opta_points_df, player_team_counts, how="left", on=["player", "team"]
+        tournament_opta_points_df, player_team_counts, how="left", on=["player", "nickname", "team"]
     )
 
     # Save tournament Opta Points to CSV

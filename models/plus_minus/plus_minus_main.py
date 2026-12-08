@@ -251,11 +251,6 @@ def calculate_match_plus_minus_scores(
         plus_minus_df.at[index, "start_time"] = int(player_start_time)
         plus_minus_df.at[index, "end_time"] = int(player_end_time)
 
-        player_nickname = row["nickname"]
-        if pd.notnull(player_nickname):
-            plus_minus_df.at[index, "player_name"] = player_nickname
-
-    plus_minus_df.drop(columns=["nickname"], inplace=True)
     plus_minus_df.rename(columns={"player_name": "player", "team_name": "team"}, inplace=True)
 
     return plus_minus_df
@@ -299,6 +294,7 @@ def get_tournament_plus_minus_scores(tournament: dict) -> pd.DataFrame:
         columns=[
             "rank",
             "player",
+            "nickname",
             "team",
             "plus_minus_score",
             "minutes_played",
@@ -326,7 +322,7 @@ def get_tournament_plus_minus_scores(tournament: dict) -> pd.DataFrame:
     # Aggregate Plus-Minus scores for players across all matches in the tournament
     tournament_plus_minus_df = (
         all_matches_plus_minus_df.groupby(
-            ["player", "team"],
+            ["player", "nickname", "team"],
             as_index=False,
         )
         .agg(
@@ -343,8 +339,8 @@ def get_tournament_plus_minus_scores(tournament: dict) -> pd.DataFrame:
     tournament_plus_minus_df.insert(0, "rank", range(1, len(tournament_plus_minus_df) + 1))
 
     # Add matches played column
-    player_team_counts = all_matches_plus_minus_df.value_counts(["player", "team"]).reset_index(name="matches_played")
-    tournament_plus_minus_df = pd.merge(tournament_plus_minus_df, player_team_counts, how="left", on=["player", "team"])
+    player_team_counts = all_matches_plus_minus_df.value_counts(["player", "nickname", "team"]).reset_index(name="matches_played")
+    tournament_plus_minus_df = pd.merge(tournament_plus_minus_df, player_team_counts, how="left", on=["player", "nickname", "team"])
 
     # Save tournament Plus-Minus scores to CSV
     tournament_filename = paths.PLUS_MINUS_OUTPUT_DIR / f"{tournament['label']}_plus_minus_scores.csv"

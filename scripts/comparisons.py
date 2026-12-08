@@ -111,7 +111,7 @@ def build_comparison_tables_for_tournament(
             )
             model_tables.append(table)
 
-            topk_df = normalized_df.head(top_k)[["player", "normalized_rank"]].copy()
+            topk_df = normalized_df.head(top_k)[["player", "nickname", "normalized_rank"]].copy()
             topk_df["model"] = model_display_name
             topk_rows.append(topk_df)
 
@@ -167,6 +167,10 @@ def build_comparison_tables_for_tournament(
     topk_matrix = topk_matrix.fillna(TOP10_OUTSIDE_CATEGORY).astype(int)
     row_order = topk_matrix.sum(axis=1).sort_values().index
     topk_matrix = topk_matrix.loc[row_order]
+
+    # Show nicknames in the ranking matrix
+    nicknames = topk_df.drop_duplicates("player").set_index("player")["nickname"]
+    topk_matrix.index = topk_matrix.index.map(nicknames)
 
     return {
         "merged_table": merged_table,

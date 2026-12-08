@@ -85,7 +85,7 @@ def extract_player_metrics(
         players_info_df: DataFrame containing player information.
 
     Returns:
-        A dictionary mapping player nicknames to their metrics.
+        A dictionary mapping player names to their metrics.
     """
     player_metrics: dict[str, dict] = {}
 
@@ -101,7 +101,7 @@ def extract_player_metrics(
         )
 
         # Get nickname, team and minutes from players_info_df
-        player_nickname = players_info_df.at[idx, "nickname"] or player_name
+        player_nickname = players_info_df.at[idx, "nickname"]
         player_team = players_info_df.at[idx, "team_name"]
         player_minutes = players_info_df.at[idx, "minutes_played"]
 
@@ -235,7 +235,8 @@ def extract_player_metrics(
             card_filter=[CardType.SECOND_YELLOW, CardType.RED],
         )
 
-        player_metrics[player_nickname] = {  # type: ignore
+        player_metrics[player_name] = {  # type: ignore
+            "nickname": player_nickname,
             "team": player_team,
             "position": players_position_dict[player_name],
             "minutes_played": player_minutes,
@@ -293,6 +294,7 @@ def calculate_players_pentagonal_score(player_metrics: dict, FACTOR_VARIABLES_DF
         pentagonal_scores_list.append(
             {
                 "player": player,
+                "nickname": metrics["nickname"],
                 "team": metrics["team"],
                 "position": metrics["position"],
                 "pentagonal_score": player_points,
@@ -375,6 +377,7 @@ def get_tournament_pentagonal_scores(tournament: dict) -> pd.DataFrame:
         columns=[
             "rank",
             "player",
+            "nickname",
             "team",
             "position",
             "pentagonal_score",
@@ -430,7 +433,7 @@ def get_tournament_pentagonal_scores(tournament: dict) -> pd.DataFrame:
     # Aggregate Pentagonal Scores for players across all matches in the tournament
     tournament_pentagonal_scores_df = (
         all_matches_pentagonal_scores_df.groupby(
-            ["player", "team"],
+            ["player", "nickname", "team"],
             as_index=False,
         )
         .agg(
@@ -472,11 +475,11 @@ def get_tournament_pentagonal_scores(tournament: dict) -> pd.DataFrame:
     tournament_pentagonal_scores_df.insert(0, "rank", range(1, len(tournament_pentagonal_scores_df) + 1))
 
     # Add matches played column
-    player_team_counts = all_matches_pentagonal_scores_df.value_counts(["player", "team"]).reset_index(
+    player_team_counts = all_matches_pentagonal_scores_df.value_counts(["player", "nickname", "team"]).reset_index(
         name="matches_played"
     )
     tournament_pentagonal_scores_df = pd.merge(
-        tournament_pentagonal_scores_df, player_team_counts, how="left", on=["player", "team"]
+        tournament_pentagonal_scores_df, player_team_counts, how="left", on=["player", "nickname", "team"]
     )
 
     # Save tournament Pentagonal Scores to CSV

@@ -87,6 +87,10 @@ def get_players_info(match_id: int) -> pd.DataFrame:
 
     merged_df = players_df.merge(teams_df, on="team_id", how="left")
 
+    # Use the full name when the player has no nickname
+    has_nickname = merged_df["nickname"].notna() & (merged_df["nickname"].astype(str) != "")
+    merged_df["nickname"] = merged_df["nickname"].where(has_nickname, merged_df["player_name"])
+
     return merged_df[["player_name", "nickname", "team_name", "minutes_played"]]
 
 

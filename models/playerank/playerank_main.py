@@ -69,7 +69,7 @@ def extract_player_metrics(
         players_info_df: DataFrame containing player information.
 
     Returns:
-        A dictionary mapping player nicknames to their metrics.
+        A dictionary mapping player names to their metrics.
     """
 
     # Initialize dictionary to hold player metrics
@@ -85,7 +85,7 @@ def extract_player_metrics(
         player_events_df = match_events_df.loc[match_events_df["player"] == player_name]
 
         # Get nickname, team and minutes from players_info_df
-        player_nickname = players_info_df.at[idx, "nickname"] or player_name
+        player_nickname = players_info_df.at[idx, "nickname"]
         player_team = players_info_df.at[idx, "team_name"]
         player_minutes = players_info_df.at[idx, "minutes_played"]
 
@@ -381,7 +381,8 @@ def extract_player_metrics(
             ],
         )
 
-        player_metrics[player_nickname] = {
+        player_metrics[player_name] = {
+            "nickname": player_nickname,
             "team": player_team,
             "minutes_played": player_minutes,
             "duel_aerial_success": duel_aerial_success,
@@ -440,7 +441,7 @@ def calculate_playerank_scores(
     """Calculate Playerank scores for each player based on their metrics and feature weights.
 
     Args:
-        player_metrics: A dictionary mapping player nicknames to their metrics.
+        player_metrics: A dictionary mapping player names to their metrics.
         feature_weights_df: A DataFrame containing feature weights.
 
     Returns:
@@ -838,6 +839,7 @@ def calculate_playerank_scores(
         playerank_list.append(
             {
                 "player": player,
+                "nickname": metrics["nickname"],
                 "team": metrics["team"],
                 "playerank_score": playerank_score,
                 "minutes_played": metrics["minutes_played"],
@@ -944,6 +946,7 @@ def get_tournament_playerank_scores(tournament: dict):
         columns=[
             "rank",
             "player",
+            "nickname",
             "team",
             "playerank_score",
             "playerank_rating",
@@ -1012,7 +1015,7 @@ def get_tournament_playerank_scores(tournament: dict):
     # Aggregate PlayerRank scores for players across all matches in the tournament
     tournament_playerank_df = (
         all_matches_playerank_df.groupby(
-            ["player", "team"],
+            ["player", "nickname", "team"],
             as_index=False,
         )
         .agg(
@@ -1074,8 +1077,8 @@ def get_tournament_playerank_scores(tournament: dict):
     tournament_playerank_df.insert(0, "rank", range(1, len(tournament_playerank_df) + 1))
 
     # Add matches played column
-    player_team_counts = all_matches_playerank_df.value_counts(["player", "team"]).reset_index(name="matches_played")
-    tournament_playerank_df = pd.merge(tournament_playerank_df, player_team_counts, how="left", on=["player", "team"])
+    player_team_counts = all_matches_playerank_df.value_counts(["player", "nickname", "team"]).reset_index(name="matches_played")
+    tournament_playerank_df = pd.merge(tournament_playerank_df, player_team_counts, how="left", on=["player", "nickname", "team"])
 
     # Save tournament PlayerRank scores to CSV
     tournament_filename = paths.PLAYERANK_OUTPUT_DIR / f"{tournament['label']}_playerank_scores.csv"

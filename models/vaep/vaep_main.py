@@ -389,13 +389,13 @@ def get_match_vaep_values(match_id: int, actions_vaep_df: pd.DataFrame) -> pd.Da
         on="player_id",
     )
 
-    # Replace player_name with nickname if nickname is available and not empty
-    player_metrics_df["player_name"] = player_metrics_df["nickname"].where(
+    # Use the full name when the player has no nickname
+    player_metrics_df["nickname"] = player_metrics_df["nickname"].where(
         player_metrics_df["nickname"].notna() & (player_metrics_df["nickname"].astype(str) != ""),
         player_metrics_df["player_name"],
     )
     player_metrics_df = player_metrics_df.rename(columns={"player_name": "player", "team_name": "team"})
-    player_metrics_df = player_metrics_df.drop(columns=["player_id", "nickname"])
+    player_metrics_df = player_metrics_df.drop(columns=["player_id"])
 
     # Add rank column based on VAEP value
     player_metrics_df = player_metrics_df.sort_values("vaep_value", ascending=False).reset_index(drop=True)
@@ -423,6 +423,7 @@ def get_tournament_vaep_values(tournament: dict, actions_vaep_df: pd.DataFrame) 
         columns=[
             "rank",
             "player",
+            "nickname",
             "team",
             "vaep_value",
             "offensive_value",
@@ -452,7 +453,7 @@ def get_tournament_vaep_values(tournament: dict, actions_vaep_df: pd.DataFrame) 
     # Aggregate VAEP values for players across all matches in the tournament
     tournament_vaep_df = (
         all_matches_vaep_df.groupby(
-            ["player", "team"],
+            ["player", "nickname", "team"],
             as_index=False,
         )
         .agg(
@@ -472,8 +473,8 @@ def get_tournament_vaep_values(tournament: dict, actions_vaep_df: pd.DataFrame) 
     tournament_vaep_df.insert(0, "rank", range(1, len(tournament_vaep_df) + 1))
 
     # Add matches played column
-    player_team_counts = all_matches_vaep_df.value_counts(["player", "team"]).reset_index(name="matches_played")
-    tournament_vaep_df = pd.merge(tournament_vaep_df, player_team_counts, how="left", on=["player", "team"])
+    player_team_counts = all_matches_vaep_df.value_counts(["player", "nickname", "team"]).reset_index(name="matches_played")
+    tournament_vaep_df = pd.merge(tournament_vaep_df, player_team_counts, how="left", on=["player", "nickname", "team"])
 
     # Save tournament VAEP values to CSV
     tournament_filename = paths.VAEP_OUTPUT_DIR / f"{tournament['label']}_vaep_values.csv"
