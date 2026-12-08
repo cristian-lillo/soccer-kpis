@@ -88,34 +88,38 @@ def categorize_players_by_position(dataset: EventDataset) -> dict[str, str]:
     return player_position_dict
 
 
-def count_player_offsides(dataset: EventDataset, match_events_df: pd.DataFrame) -> dict[str, int]:
+def count_player_offsides(dataset: EventDataset) -> dict[str, int]:
     """
     Count offsides for each player.
 
+    An offside pass is attributed to its receiver. StatsBomb "Offside" events, which are not passes, are
+    counted for their player.
+
     Args:
         dataset: The event dataset.
-        match_events_df: DataFrame containing all events in the match.
 
     Returns:
         A dictionary mapping player names to their offsides count.
     """
     player_offsides = {}
 
-    offside_event_ids = match_events_df.loc[
-        (match_events_df["event_type"] == "PASS") & (match_events_df["result"] == "OFFSIDE"), "event_id"
-    ]
+    for event in dataset.events:
+        if event.period.id == 5:
+            continue
 
-    for event_id in offside_event_ids:
-        event = dataset.get_event_by_id(event_id)
+        # Offside pass: iterate through related events to find the receiver
+        if event.event_type == EventType.PASS and event.result == PassResult.OFFSIDE:  # type: ignore
+            for related_event_id in event.related_event_ids:  # type: ignore
+                related_event = dataset.get_event_by_id(related_event_id)
 
-        # Iterate through related events to find the receiver
-        for related_event_id in event.related_event_ids:  # type: ignore
-            related_event = dataset.get_event_by_id(related_event_id)
+                # Check if the related event is a GENERIC event (Ball Receipt)
+                if related_event.event_type == EventType.GENERIC:  # type: ignore
+                    receiver_name = related_event.player.name  # type: ignore
+                    player_offsides[receiver_name] = player_offsides.get(receiver_name, 0) + 1
 
-            # Check if the related event is a GENERIC event (Ball Receipt)
-            if related_event.event_type == EventType.GENERIC:  # type: ignore
-                receiver_name = related_event.player.name  # type: ignore
-                player_offsides[receiver_name] = player_offsides.get(receiver_name, 0) + 1
+        # Offside not caused by a pass
+        elif event.event_type == EventType.GENERIC and event.event_name == "Offside" and event.player:
+            player_offsides[event.player.name] = player_offsides.get(event.player.name, 0) + 1
 
     return player_offsides
 
@@ -215,7 +219,7 @@ def extract_player_metrics(
     player_metrics = {}
 
     # Execute helper functions
-    offsides_mapping = count_player_offsides(dataset, match_events_df)
+    offsides_mapping = count_player_offsides(dataset)
     team_goals_conceded = get_team_conceded_goals(dataset)
     penalties_won_mapping = count_penalties_won(dataset)
 
