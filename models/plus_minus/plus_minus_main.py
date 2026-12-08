@@ -6,7 +6,7 @@ import warnings
 from datetime import timedelta
 
 import pandas as pd
-from kloppy.domain import EventDataset, Time
+from kloppy.domain import CardType, EventDataset, Time
 from tqdm import tqdm
 
 from config import paths, players, tournaments
@@ -59,16 +59,40 @@ def convert_time_to_minutes(dataset: EventDataset, time: Time) -> int:
         return previous_periods_minutes + convert_timedelta_to_minutes(time.timestamp)
 
 
+def get_sending_off_times(dataset: EventDataset) -> dict[str, Time]:
+    """
+    Get the time of each sending-off (red card or second yellow card) in a match.
+
+    Args:
+        dataset: The event dataset for the match.
+
+    Returns:
+        A dictionary mapping the names of sent-off players to the time of their sending-off.
+    """
+    sending_off_times = {}
+
+    for event in dataset.find_all("card"):
+        if event.card_type in [CardType.SECOND_YELLOW, CardType.RED] and event.player is not None:  # type: ignore
+            sending_off_times[event.player.full_name] = event.time
+
+    return sending_off_times
+
+
 def get_player_on_pitch_times(
     dataset: EventDataset,
     player_name: str,
+    sending_off_times: dict[str, Time],
 ) -> tuple[Time | None, Time | None]:
     """
     Determine the times when a player entered and left the pitch.
 
+    Kloppy keeps the position of a sent-off player until the end of the match, so a red card (or second
+    yellow card) ends the player's time on the pitch.
+
     Args:
         dataset: The event dataset containing player position data.
         player_name: The name of the player.
+        sending_off_times: The time of each sending-off in the match.
 
     Returns:
         A tuple containing the start and end times of the player's participation.
@@ -82,10 +106,15 @@ def get_player_on_pitch_times(
             # Only get position for the specified player
             if player.full_name == player_name:
                 for start_time, end_time, _ in player.positions.ranges():
-                    if player_start_time is None:
+                    if player_start_time is None or start_time < player_start_time:
                         player_start_time = start_time
                     if player_end_time is None or end_time > player_end_time:
                         player_end_time = end_time
+
+    # End the player's participation at the time of a sending-off
+    sending_off_time = sending_off_times.get(player_name)
+    if player_end_time is not None and sending_off_time is not None and sending_off_time < player_end_time:
+        player_end_time = sending_off_time
 
     return player_start_time, player_end_time
 
@@ -128,9 +157,10 @@ def calculate_match_plus_minus_scores(
     players_info_df: pd.DataFrame,
 ) -> pd.DataFrame:
     plus_minus_df = players_info_df.copy()
+    sending_off_times = get_sending_off_times(dataset)
 
     for index, row in plus_minus_df.iterrows():
-        player_start_time, player_end_time = get_player_on_pitch_times(dataset, row["player_name"])
+        player_start_time, player_end_time = get_player_on_pitch_times(dataset, row["player_name"], sending_off_times)
 
         plus_minus_df.at[index, "plus_minus_score"] = calculate_plus_minus_score(
             match_goals,
