@@ -198,6 +198,52 @@ def count_penalties_won(dataset: EventDataset) -> dict[str, int]:
     return penalties_won
 
 
+def count_penalties_saved(dataset: EventDataset) -> dict[str, int]:
+    """
+    Count penalties saved for each goalkeeper.
+
+    Kloppy loads the StatsBomb "Penalty Saved" goalkeeper event as a generic event without qualifiers, so
+    each saved penalty shot is assigned to the first player of the opposing team recorded at the same time
+    as the shot, who is the goalkeeper.
+
+    Args:
+        dataset: The event dataset.
+
+    Returns:
+        A dictionary mapping goalkeeper names to their penalties saved count.
+    """
+    penalties_saved = {}
+
+    for event in dataset.events:
+        is_saved_penalty_shot = (
+            event.event_type == EventType.SHOT
+            and event.period.id != 5
+            and event.get_qualifier_value(SetPieceQualifier) == SetPieceType.PENALTY  # type: ignore
+            and event.result == ShotResult.SAVED  # type: ignore
+        )
+        if not is_saved_penalty_shot:
+            continue
+
+        # The goalkeeper event is recorded at the same time as the shot (up to a few milliseconds apart)
+        for direction in ["next_record", "prev_record"]:
+            neighbour = getattr(event, direction)
+            goalkeeper = None
+            while (
+                neighbour is not None
+                and neighbour.period == event.period
+                and abs(neighbour.timestamp - event.timestamp) <= timedelta(seconds=1)
+            ):
+                if neighbour.team != event.team and neighbour.player is not None:
+                    goalkeeper = neighbour.player
+                    break
+                neighbour = getattr(neighbour, direction)
+            if goalkeeper is not None:
+                penalties_saved[goalkeeper.name] = penalties_saved.get(goalkeeper.name, 0) + 1
+                break
+
+    return penalties_saved
+
+
 def extract_player_metrics(
     dataset: EventDataset,
     match_events_df: pd.DataFrame,
@@ -222,6 +268,7 @@ def extract_player_metrics(
     offsides_mapping = count_player_offsides(dataset)
     team_goals_conceded = get_team_conceded_goals(dataset)
     penalties_won_mapping = count_penalties_won(dataset)
+    penalties_saved_mapping = count_penalties_saved(dataset)
 
     for idx, player_name in enumerate(players_info_df["player_name"]):
         # Get specific player event data
@@ -355,11 +402,7 @@ def extract_player_metrics(
 
         # Penalties saved (PS)
         # This is a subset of Saves (SAV)
-        penalties_saved = players.calculate_metric_for_player_dataset(
-            player_dataset,
-            EventType.GOALKEEPER,
-            qualifier_filter=[GoalkeeperActionType.SAVE, SetPieceType.PENALTY],
-        )
+        penalties_saved = penalties_saved_mapping.get(player_name, 0)
 
         player_metrics[player_name] = {
             "nickname": player_nickname,
