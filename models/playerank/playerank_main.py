@@ -17,6 +17,18 @@ from tqdm import tqdm
 
 from config import paths, players, tournaments
 
+# Pass types and set pieces counted in other Wyscout pass categories, so a simple pass has none of them
+NOT_SIMPLE_PASS_QUALIFIERS = [
+    PassType.CROSS,
+    PassType.HEAD_PASS,
+    PassType.HIGH_PASS,
+    PassType.LAUNCH,
+    PassType.SMART_PASS,
+    PassType.THROUGH_BALL,
+    PassType.HAND_PASS,
+    *SetPieceType,
+]
+
 
 def split_feature_name(feature: str) -> pd.Series:
     """Split feature into event / subevent / tag using capitalization rules."""
@@ -331,11 +343,14 @@ def extract_player_metrics(
             ],
             PassType.LAUNCH,
         )
+        # Simple and smart passes are Wyscout pass types: a simple pass is a pass without another pass type
+        # or set piece, and a smart pass corresponds to a StatsBomb through ball
         simple_pass_success = players.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
-            PassType.SIMPLE_PASS,
+            NOT_SIMPLE_PASS_QUALIFIERS,
+            exclude_qualifier=True,
         )
         simple_pass_failure = players.calculate_metric_for_player_dataset(
             player_dataset,
@@ -345,13 +360,14 @@ def extract_player_metrics(
                 PassResult.OUT,
                 PassResult.OFFSIDE,
             ],
-            PassType.SIMPLE_PASS,
+            NOT_SIMPLE_PASS_QUALIFIERS,
+            exclude_qualifier=True,
         )
         smart_pass_success = players.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
-            PassType.SMART_PASS,
+            PassType.THROUGH_BALL,
         )
         smart_pass_failure = players.calculate_metric_for_player_dataset(
             player_dataset,
@@ -361,7 +377,7 @@ def extract_player_metrics(
                 PassResult.OUT,
                 PassResult.OFFSIDE,
             ],
-            PassType.SMART_PASS,
+            PassType.THROUGH_BALL,
         )
 
         # Shot metrics
