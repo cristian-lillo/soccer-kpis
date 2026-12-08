@@ -5,6 +5,7 @@ This script calculates Opta Points for soccer players based on their match perfo
 """
 
 import warnings
+from datetime import timedelta
 
 import pandas as pd
 from kloppy.domain import (
@@ -17,6 +18,7 @@ from kloppy.domain import (
     InterceptionResult,
     PassResult,
     PassType,
+    SetPieceQualifier,
     SetPieceType,
     ShotResult,
 )
@@ -134,42 +136,59 @@ def get_team_conceded_goals(dataset: EventDataset) -> dict[str, int]:
     return {home_team: teams_goals[away_team], away_team: teams_goals[home_team]}
 
 
-def count_penalties_won(match_events_df: pd.DataFrame) -> dict[str, int]:
+def count_penalties_won(dataset: EventDataset) -> dict[str, int]:
     """
     Count penalties won for each player.
 
+    Kloppy does not keep the StatsBomb flag that marks a won foul as a penalty (`foul_won.penalty`), so the
+    penalty is assigned to the player of the "Foul Won" event recorded at the same time as the last foul
+    committed before each penalty shot. Penalties without a won foul, such as handballs, are not assigned.
+
     Args:
-        match_events_df: DataFrame containing all events in the match.
+        dataset: The event dataset.
 
     Returns:
         A dictionary mapping player names to their penalties won count.
     """
     penalties_won = {}
 
-    # Filter penalties shot and fouls won
-    penalties_shot_df = match_events_df.loc[
-        (match_events_df["event_type"] == "SHOT") & (match_events_df["set_piece_type"] == "PENALTY")
-    ]
-    fouls_won_df = match_events_df.loc[(match_events_df["event_type"] == "GENERIC:Foul Won")]
+    for event in dataset.events:
+        is_penalty_shot = (
+            event.event_type == EventType.SHOT
+            and event.period.id != 5
+            and event.get_qualifier_value(SetPieceQualifier) == SetPieceType.PENALTY  # type: ignore
+        )
+        if not is_penalty_shot:
+            continue
 
-    # Get indexes of DataFrames
-    event_indexes = match_events_df.index.to_list()
-    penalties_shot_indexes = penalties_shot_df.index.to_list()
-    fouls_won_indexes = fouls_won_df.index.to_list()
+        # Look for the foul committed that caused the penalty, stopping at the previous shot
+        foul_committed = event.prev_record
+        while foul_committed is not None and foul_committed.event_type not in [
+            EventType.FOUL_COMMITTED,
+            EventType.SHOT,
+        ]:
+            foul_committed = foul_committed.prev_record
 
-    # Iterate through each penalty shot and look for a foul won in preceding events
-    for penalty_shot_idx in penalties_shot_indexes:
-        # Get all event indexes that come before the current penalty shot
-        preceding_indexes = [idx for idx in event_indexes if idx < penalty_shot_idx]
+        if foul_committed is None or foul_committed.event_type != EventType.FOUL_COMMITTED:
+            continue
 
-        for event_idx in reversed(preceding_indexes):
-            event = match_events_df.loc[event_idx]
+        # The foul won is recorded at the same time as the foul committed (up to a few milliseconds apart),
+        # usually after its card
+        same_time_events = []
+        for direction in ["prev_record", "next_record"]:
+            neighbour = getattr(foul_committed, direction)
+            while (
+                neighbour is not None
+                and neighbour.period == foul_committed.period
+                and abs(neighbour.timestamp - foul_committed.timestamp) <= timedelta(seconds=1)
+            ):
+                same_time_events.append(neighbour)
+                neighbour = getattr(neighbour, direction)
 
-            if event_idx in fouls_won_indexes:  # Found a foul won for this penalty shot
-                player_name = event["player"]
+        for foul_won in same_time_events:
+            if foul_won.event_type == EventType.GENERIC and foul_won.event_name == "Foul Won":
+                player_name = foul_won.player.name  # type: ignore
                 penalties_won[player_name] = penalties_won.get(player_name, 0) + 1
-                break
-            elif event["event_type"] == "FOUL_COMMITTED":  # No foul won found, stop searching
                 break
 
     return penalties_won
@@ -198,7 +217,7 @@ def extract_player_metrics(
     # Execute helper functions
     offsides_mapping = count_player_offsides(dataset, match_events_df)
     team_goals_conceded = get_team_conceded_goals(dataset)
-    penalties_won_mapping = count_penalties_won(match_events_df)
+    penalties_won_mapping = count_penalties_won(dataset)
 
     for idx, player_name in enumerate(players_info_df["player_name"]):
         # Get specific player event data
