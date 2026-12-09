@@ -22,6 +22,7 @@ from models.playerank import playerank_main
 from models.plus_minus import plus_minus_main
 from models.vaep import vaep_main
 from scripts import comparisons, plots
+from scripts.utils import SCORE_TYPES
 
 EVALUATION_MODELS_INFO = {
     "plus_minus": {
@@ -97,19 +98,19 @@ def main():
     if compare_models_flag:
         selected_tournaments = tournaments.ALL_TOURNAMENTS
 
-        for format, per_90 in product(["pdf", "png"], [False, True]):
-            print(f"\nGenerando gráficos | formato={format} | per_90={per_90}")
+        for format, score_type in product(["pdf", "png"], SCORE_TYPES):
+            print(f"\nGenerando gráficos | formato={format} | puntaje={score_type}")
 
             plots.generate_plots_for_score_per_match(
                 selected_tournaments,
-                per_90=per_90,
+                score_type=score_type,
                 format=format,
                 evaluation_models=EVALUATION_MODELS_INFO,
             )
 
             plots.generate_plots_for_model_scores(
                 selected_tournaments,
-                per_90=per_90,
+                score_type=score_type,
                 format=format,
                 evaluation_models=EVALUATION_MODELS_INFO,
             )
@@ -117,7 +118,7 @@ def main():
             comparisons.generate_comparison_tables(
                 EVALUATION_MODELS_INFO,
                 selected_tournaments,
-                per_90=per_90,
+                score_type=score_type,
                 top_k=10,
                 save_plots=True,
                 format=format,

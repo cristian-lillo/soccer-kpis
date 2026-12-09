@@ -4,6 +4,18 @@ import pandas as pd
 
 from config import tournaments
 
+# Output folder, file suffix and display names of each type of score
+SCORE_TYPES = {
+    "total": {"directory": "", "suffix": "total", "short_name": "totales", "title_suffix": ""},
+    "per_90": {"directory": "per_90", "suffix": "per_90", "short_name": "P90", "title_suffix": " por 90 Minutos"},
+    "per_match": {
+        "directory": "per_match",
+        "suffix": "per_match",
+        "short_name": "por partido",
+        "title_suffix": " por Partido",
+    },
+}
+
 
 def get_min_minutes_threshold(tournament: dict[str, str | int]) -> int:
     """Return the minimum minutes used for the tournament's player population."""
@@ -36,15 +48,17 @@ def aggregate_player_scores(df: pd.DataFrame, performance_score_column: str) -> 
 def normalize_performance_scores(
     df: pd.DataFrame,
     performance_score_column: str,
-    per_90: bool = False,
+    score_type: str = "total",
 ) -> pd.DataFrame:
-    """Normalize model scores and optionally convert them to a per-90 rate."""
+    """Normalize model scores and optionally convert them to a per-90 or per-match rate."""
     normalized_df = df.copy().rename(columns={performance_score_column: "performance_score"})
 
-    if per_90:
+    if score_type == "per_90":
         normalized_df["performance_score"] = (
             normalized_df["performance_score"] / normalized_df["minutes_played"]
         ) * 90.0
+    elif score_type == "per_match":
+        normalized_df["performance_score"] = normalized_df["performance_score"] / normalized_df["matches_played"]
 
     min_score = normalized_df["performance_score"].min()
     max_score = normalized_df["performance_score"].max()
@@ -53,6 +67,11 @@ def normalize_performance_scores(
     else:
         normalized_df["normalized_score"] = (normalized_df["performance_score"] - min_score) / (max_score - min_score)
 
-    normalized_df = normalized_df.sort_values(by="normalized_score", ascending=False).reset_index(drop=True)
+    # Players with the same score are ranked by fewer minutes played, since they reached the score in less time,
+    # and then by name, so the ranking does not depend on the order of the data
+    normalized_df = normalized_df.sort_values(
+        by=["normalized_score", "minutes_played", "player"],
+        ascending=[False, True, True],
+    ).reset_index(drop=True)
     normalized_df["normalized_rank"] = range(1, len(normalized_df) + 1)
     return normalized_df

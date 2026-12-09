@@ -7,7 +7,12 @@ import pandas as pd
 
 from config import paths, tournaments
 from scripts import plots
-from scripts.utils import aggregate_player_scores, get_min_minutes_threshold, normalize_performance_scores
+from scripts.utils import (
+    SCORE_TYPES,
+    aggregate_player_scores,
+    get_min_minutes_threshold,
+    normalize_performance_scores,
+)
 
 TOP10_OUTSIDE_CATEGORY = 11
 
@@ -15,7 +20,7 @@ TOP10_OUTSIDE_CATEGORY = 11
 def generate_comparison_tables(
     evaluation_models: dict[str, dict],
     selected_tournaments: list[dict[str, str | int]] = tournaments.ALL_TOURNAMENTS,
-    per_90: bool = False,
+    score_type: str = "total",
     top_k: int = 10,
     save_plots: bool = True,
     format: str = "pdf",
@@ -25,7 +30,7 @@ def generate_comparison_tables(
 
     Args:
         selected_tournaments: List of tournaments to process.
-        per_90: If True, normalize scores to a per-90 rate.
+        score_type: Type of score to compare: "total", "per_90" or "per_match".
         top_k: Number of top players to consider for Jaccard similarity and plotting.
         save_plots: If True, generate and save plots for the top-k ranking matrix.
         format: The format in which to save the charts (default is "pdf").
@@ -35,7 +40,7 @@ def generate_comparison_tables(
         tables = build_comparison_tables_for_tournament(
             evaluation_models=evaluation_models,
             tournament=tournament,
-            per_90=per_90,
+            score_type=score_type,
             top_k=top_k,
         )
 
@@ -45,7 +50,7 @@ def generate_comparison_tables(
         save_comparison_tables(
             tournament=tournament,
             tables=tables,
-            per_90=per_90,
+            score_type=score_type,
             top_k=top_k,
         )
 
@@ -53,7 +58,7 @@ def generate_comparison_tables(
             plots.plot_topk_matrix(
                 tournament=tournament,
                 topk_matrix=tables["topk_matrix"],
-                per_90=per_90,
+                score_type=score_type,
                 top_k=top_k,
                 format=format,
             )
@@ -62,7 +67,7 @@ def generate_comparison_tables(
 def build_comparison_tables_for_tournament(
     evaluation_models: dict[str, dict],
     tournament: dict[str, str | int],
-    per_90: bool = False,
+    score_type: str = "total",
     top_k: int = 10,
 ) -> dict[str, pd.DataFrame]:
     """
@@ -70,7 +75,7 @@ def build_comparison_tables_for_tournament(
 
     Args:
         tournament: Dictionary containing tournament information.
-        per_90: If True, normalize scores to a per-90 rate.
+        score_type: Type of score to compare: "total", "per_90" or "per_match".
         top_k: Number of top players to consider for Jaccard similarity and plotting.
 
     Returns:
@@ -98,7 +103,7 @@ def build_comparison_tables_for_tournament(
             normalized_df = normalize_performance_scores(
                 df,
                 performance_score_column,
-                per_90=per_90,
+                score_type=score_type,
             )
 
             table = normalized_df[["player", "performance_score", "normalized_score", "normalized_rank"]].copy()
@@ -184,7 +189,7 @@ def build_comparison_tables_for_tournament(
 def save_comparison_tables(
     tournament: dict[str, str | int],
     tables: dict[str, pd.DataFrame],
-    per_90: bool = False,
+    score_type: str = "total",
     top_k: int = 10,
 ) -> None:
     """
@@ -193,14 +198,13 @@ def save_comparison_tables(
     Args:
         tournament: Dictionary containing tournament information.
         tables: Dictionary containing comparison tables.
-        per_90: If True, normalize scores to a per-90 rate.
+        score_type: Type of score to compare: "total", "per_90" or "per_match".
         top_k: Number of top players to consider for Jaccard similarity and plotting.
     """
     tournament_label = str(tournament["label"])
-    dir_per_90 = "per_90" if per_90 else ""
-    suffix = "per_90" if per_90 else "total"
+    suffix = SCORE_TYPES[score_type]["suffix"]
 
-    comparison_root_dir = paths.OUTPUT_DIR / "comparisons" / dir_per_90
+    comparison_root_dir = paths.OUTPUT_DIR / "comparisons" / SCORE_TYPES[score_type]["directory"]
     comparison_root_dir.mkdir(parents=True, exist_ok=True)
 
     tournament_dir = comparison_root_dir / tournament_label
@@ -311,7 +315,7 @@ def generate_latex_comparison_tables(
         tables = build_comparison_tables_for_tournament(
             evaluation_models=evaluation_models,
             tournament=tournament,
-            per_90=False,
+            score_type="total",
             top_k=top_k,
         )
         if tables["merged_table"].empty:
