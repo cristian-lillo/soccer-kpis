@@ -11,20 +11,21 @@ import pandas as pd
 from kloppy.domain import (
     CardType,
     DuelResult,
-    DuelType,
     EventDataset,
     EventType,
     GoalkeeperActionType,
-    InterceptionResult,
+    GoalkeeperQualifier,
     PassResult,
     PassType,
     SetPieceQualifier,
     SetPieceType,
     ShotResult,
+    Time,
 )
 from tqdm import tqdm
 
-from config import paths, players, tournaments
+from config import paths, tournaments
+from scripts import event_metrics, match_data
 
 # Filter warnings
 warnings.filterwarnings(
@@ -41,27 +42,32 @@ warnings.filterwarnings(
 
 # Define points for each action
 ACTION_POINTS = {
-    "goals": 10,
-    "shots_on_target": 4,
-    "shots_off_target": 2,
-    "blocked_shots": 2,
-    "own_goals": -5,
-    "assists": 6,
-    "passes": 0.2,
-    "crosses": 0.2,
-    "tackles": 2,
-    "interceptions": 2,
-    "fouls_won": 1,
-    "fouls_conceded": -1,
-    "offsides": -1,
-    "yellow_cards": -2,
-    "red_cards": -5,
-    "goals_conceded_field_player": -1,
-    "goals_conceded_goalkeeper": -6,
-    "penalties_won": 4,
-    "saves": 5,
-    "penalties_saved": 5,
+    "goals": 1,
+    "shots_on_target": 0.4,
+    "shots_off_target": 0.2,
+    "blocked_shots": 0.2,
+    "own_goals": -0.5,
+    "assists": 0.6,
+    "passes": 0.02,
+    "crosses": 0.02,
+    "tackles": 0.2,
+    "interceptions": 0.2,
+    "fouls_won": 0.1,
+    "fouls_conceded": -0.1,
+    "offsides": -0.1,
+    "yellow_cards": -0.2,
+    "red_cards": -0.5,
+    "goals_conceded_field_player": -0.1,
+    "goals_conceded_goalkeeper": -0.6,
+    "penalties_won": 0.4,
+    "saves": 0.5,
+    "penalties_saved": 0.5,
 }
+
+# Every player starts a match with a base rating, and match ratings are capped
+BASE_RATING = 5.5
+MIN_RATING = 3.0
+MAX_RATING = 10.0
 
 
 def categorize_players_by_position(dataset: EventDataset) -> dict[str, str]:
@@ -124,20 +130,33 @@ def count_player_offsides(dataset: EventDataset) -> dict[str, int]:
     return player_offsides
 
 
-def get_team_conceded_goals(dataset: EventDataset) -> dict[str, int]:
+def count_goals_conceded_on_pitch(
+    match_goals: list[tuple[Time, str]],
+    player_start_time: Time | None,
+    player_end_time: Time | None,
+    team: str,
+) -> int:
     """
-    Obtain goals conceded for each team, including its own goals.
+    Count the goals conceded by a player's team while the player was on the pitch, including own goals.
 
     Args:
-        dataset: The event dataset.
+        match_goals: The time and scoring team of each goal in the match.
+        player_start_time: The time when the player entered the pitch.
+        player_end_time: The time when the player left the pitch.
+        team: The name of the player's team.
 
     Returns:
-        A dictionary mapping team names to their goals conceded.
+        The number of goals conceded while the player was on the pitch.
     """
-    home_team, away_team = (team.name for team in dataset.metadata.teams)
-    teams_goals = players.get_teams_goals(dataset)
+    if player_start_time is None or player_end_time is None:
+        return 0
 
-    return {home_team: teams_goals[away_team], away_team: teams_goals[home_team]}
+    # Kloppy times support "<" but not "<=": the player was on the pitch if start <= goal < end
+    return sum(
+        1
+        for goal_time, scoring_team in match_goals
+        if scoring_team != team and not goal_time < player_start_time and goal_time < player_end_time
+    )
 
 
 def count_penalties_won(dataset: EventDataset) -> dict[str, int]:
@@ -198,21 +217,24 @@ def count_penalties_won(dataset: EventDataset) -> dict[str, int]:
     return penalties_won
 
 
-def count_penalties_saved(dataset: EventDataset) -> dict[str, int]:
+def count_penalties_saved(dataset: EventDataset) -> tuple[dict[str, int], dict[str, int]]:
     """
     Count penalties saved for each goalkeeper.
 
     Kloppy loads the StatsBomb "Penalty Saved" goalkeeper event as a generic event without qualifiers, so
     each saved penalty shot is assigned to the first player of the opposing team recorded at the same time
-    as the shot, who is the goalkeeper.
+    as the shot, who is the goalkeeper. Since a penalty save is also a save, the penalties saved whose
+    goalkeeper event is not marked as a save are counted apart, to add them to the saves.
 
     Args:
         dataset: The event dataset.
 
     Returns:
-        A dictionary mapping goalkeeper names to their penalties saved count.
+        Two dictionaries mapping goalkeeper names to their penalties saved, and to the penalties saved that
+        are not marked as saves.
     """
     penalties_saved = {}
+    unmarked_penalty_saves = {}
 
     for event in dataset.events:
         is_saved_penalty_shot = (
@@ -239,9 +261,14 @@ def count_penalties_saved(dataset: EventDataset) -> dict[str, int]:
                 neighbour = getattr(neighbour, direction)
             if goalkeeper is not None:
                 penalties_saved[goalkeeper.name] = penalties_saved.get(goalkeeper.name, 0) + 1
+                is_marked_save = neighbour.event_type == EventType.GOALKEEPER and (
+                    GoalkeeperActionType.SAVE in neighbour.get_qualifier_values(GoalkeeperQualifier)
+                )
+                if not is_marked_save:
+                    unmarked_penalty_saves[goalkeeper.name] = unmarked_penalty_saves.get(goalkeeper.name, 0) + 1
                 break
 
-    return penalties_saved
+    return penalties_saved, unmarked_penalty_saves
 
 
 def extract_player_metrics(
@@ -264,9 +291,10 @@ def extract_player_metrics(
 
     # Execute helper functions
     offsides_mapping = count_player_offsides(dataset)
-    team_goals_conceded = get_team_conceded_goals(dataset)
+    match_goals = event_metrics.get_match_goals(dataset)
+    sending_off_times = match_data.get_sending_off_times(dataset)
     penalties_won_mapping = count_penalties_won(dataset)
-    penalties_saved_mapping = count_penalties_saved(dataset)
+    penalties_saved_mapping, unmarked_penalty_saves_mapping = count_penalties_saved(dataset)
 
     for idx, player_name in enumerate(players_info_df["player_name"]):
         # Get specific player event data
@@ -282,43 +310,42 @@ def extract_player_metrics(
         player_minutes = players_info_df.at[idx, "minutes_played"]
 
         # Goals (G)
-        goals = players.calculate_metric_for_player_dataset(
+        goals = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.SHOT,
             ShotResult.GOAL,
         )
 
         # Shots on target (SonT)
-        shots_on_target = players.calculate_metric_for_player_dataset(
+        shots_on_target = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.SHOT,
-            [ShotResult.GOAL, ShotResult.BLOCKED, ShotResult.SAVED],
+            [ShotResult.GOAL, ShotResult.SAVED],
         )
 
         # Shots off target (SoffT)
-        shots_off_target = players.calculate_metric_for_player_dataset(
+        shots_off_target = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.SHOT,
             [ShotResult.OFF_TARGET, ShotResult.POST],
         )
 
         # Blocked shots (BS)
-        # This is a subset of Shots on Target (SonT)
-        blocked_shots = players.calculate_metric_for_player_dataset(
+        blocked_shots = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.SHOT,
             ShotResult.BLOCKED,
         )
 
         # Own goals (OG)
-        own_goals = players.calculate_metric_for_player_dataset(
+        own_goals = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.SHOT,
             ShotResult.OWN_GOAL,
         )
 
         # Assists (A)
-        assists = players.calculate_metric_for_player_dataset(
+        assists = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
@@ -326,7 +353,7 @@ def extract_player_metrics(
         )
 
         # Passes (P)
-        passes = players.calculate_metric_for_player_dataset(
+        passes = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
@@ -335,7 +362,7 @@ def extract_player_metrics(
         )
 
         # Crosses (C)
-        crosses = players.calculate_metric_for_player_dataset(
+        crosses = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
@@ -343,25 +370,20 @@ def extract_player_metrics(
         )
 
         # Tackles (Tk)
-        tackles = players.calculate_metric_for_player_dataset(
-            player_dataset,
-            EventType.DUEL,
-            DuelResult.WON,
-            qualifier_filter=[DuelType.GROUND, DuelType.SLIDING_TACKLE],
-        )
+        tackles = event_metrics.calculate_tackles_for_dataset(player_dataset, DuelResult.WON)
 
         # Interceptions (INT)
-        interceptions = players.calculate_metric_for_player_dataset(
+        # Opta counts an interception whatever happens to the ball afterwards
+        interceptions = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.INTERCEPTION,
-            InterceptionResult.SUCCESS,
         )
 
         # Fouls won (FW)
-        fouls_won = players.calculate_generic_metric_for_dataset(player_dataset, event_name="Foul Won")
+        fouls_won = event_metrics.calculate_generic_metric_for_dataset(player_dataset, event_name="Foul Won")
 
         # Fouls conceded (FC)
-        fouls_conceded = players.calculate_metric_for_player_dataset(
+        fouls_conceded = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.FOUL_COMMITTED,
         )
@@ -370,32 +392,35 @@ def extract_player_metrics(
         offsides = offsides_mapping.get(player_name, 0)
 
         # Yellow cards (YC)
-        yellow_cards = players.calculate_metric_for_player_dataset(
+        yellow_cards = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.CARD,
             card_filter=CardType.FIRST_YELLOW,
         )
 
         # Red cards (RC)
-        red_cards = players.calculate_metric_for_player_dataset(
+        red_cards = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.CARD,
             card_filter=[CardType.SECOND_YELLOW, CardType.RED],
         )
 
         # Goals conceded (GC)
-        goals_conceded = team_goals_conceded[str(player_team)]
+        # Only the goals conceded while the player was on the pitch count
+        player_start_time, player_end_time = match_data.get_player_on_pitch_times(dataset, player_name, sending_off_times)
+        goals_conceded = count_goals_conceded_on_pitch(match_goals, player_start_time, player_end_time, str(player_team))
 
         # Penalties won (PW)
         # This is a subset of Fouls won (FW)
         penalties_won = penalties_won_mapping.get(player_name, 0)
 
         # Saves (SAV)
-        saves = players.calculate_metric_for_player_dataset(
+        # A penalty save is also a save, but Kloppy does not mark every penalty save as one
+        saves = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.GOALKEEPER,
             qualifier_filter=GoalkeeperActionType.SAVE,
-        )
+        ) + unmarked_penalty_saves_mapping.get(player_name, 0)
 
         # Penalties saved (PS)
         # This is a subset of Saves (SAV)
@@ -445,7 +470,7 @@ def calculate_opta_points_for_players(player_metrics: dict) -> pd.DataFrame:
     opta_points_list = []
 
     for player, metrics in player_metrics.items():
-        player_points = 5.5
+        player_points = BASE_RATING
 
         # Multiply each metric by its corresponding point value
         for metric, value in metrics.items():
@@ -457,6 +482,9 @@ def calculate_opta_points_for_players(player_metrics: dict) -> pd.DataFrame:
                         player_points += ACTION_POINTS["goals_conceded_field_player"] * value
                 else:
                     player_points += ACTION_POINTS[metric] * value
+
+        # Match ratings are capped between the lowest and highest possible ratings
+        player_points = min(max(player_points, MIN_RATING), MAX_RATING)
 
         # Append player Opta Points data to list
         opta_points_list.append(
@@ -508,8 +536,8 @@ def get_match_opta_points(match_id: int) -> pd.DataFrame:
         DataFrame containing Opta Points for each player in the match.
     """
     # Load players info and match data
-    players_info_df = players.get_players_info(match_id)
-    dataset, _ = players.load_match_data(match_id)
+    players_info_df = match_data.get_players_info(match_id)
+    dataset = match_data.load_match_data(match_id)
 
     # Get player positions
     player_positions_dict = categorize_players_by_position(dataset)
