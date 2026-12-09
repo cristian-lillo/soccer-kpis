@@ -1,7 +1,8 @@
 """
-Opta Points Calculator
+Pentagonal Evaluation Model
 
-This script calculates Opta Points for soccer players based on their match performance metrics.
+This script calculates the Pentagonal Score (Quan et al., 2024) for soccer players based on their match
+performance metrics.
 """
 
 import warnings
@@ -10,7 +11,6 @@ import pandas as pd
 from kloppy.domain import (
     CardType,
     DuelResult,
-    DuelType,
     EventDataset,
     EventType,
     PassResult,
@@ -20,7 +20,8 @@ from kloppy.domain import (
 )
 from tqdm import tqdm
 
-from config import paths, players, tournaments
+from config import paths, tournaments
+from scripts import event_metrics, match_data
 
 # Filter warnings
 warnings.filterwarnings(
@@ -50,7 +51,7 @@ VARIABLES_COEFFICIENTS: dict[str, list[float]] = {
     "short_passing_accuracy": [-0.043, 0.320, -0.059, -0.044, -0.045],
     "long_passes": [0.000, -0.068, 0.345, 0.076, -0.116],
     "long_passing_accuracy": [0.100, 0.331, -0.204, -0.060, 0.050],
-    "balls_recovered": [-0.103, -0.010, -0.19, 0.106, 0.308],
+    "balls_recovered": [-0.103, -0.010, -0.019, 0.106, 0.308],
     "tackles": [-0.032, -0.040, 0.154, -0.005, 0.164],
     "clearances": [0.112, -0.106, 0.417, -0.207, -0.132],
     "fouls_committed": [0.116, -0.081, -0.043, -0.125, 0.471],
@@ -58,12 +59,19 @@ VARIABLES_COEFFICIENTS: dict[str, list[float]] = {
     "red_cards": [0.090, -0.164, 0.336, -0.071, -0.098],
 }
 
+# Variance explained by each factor after rotation (Table 5). Each factor is weighted by its share of the total
+# variance explained by the five factors (74.155%)
+ROTATED_VARIANCE: dict[str, float] = {
+    "F1": 19.934,
+    "F2": 15.144,
+    "F3": 15.133,
+    "F4": 13.752,
+    "F5": 10.191,
+}
+TOTAL_ROTATED_VARIANCE = 74.155
+
 FACTOR_COEFFICIENTS: dict[str, float] = {
-    "F1": 0.2688,
-    "F2": 0.2042,
-    "F3": 0.2040,
-    "F4": 0.1854,
-    "F5": 0.1374,
+    factor: variance / TOTAL_ROTATED_VARIANCE for factor, variance in ROTATED_VARIANCE.items()
 }
 
 FACTOR_VARIABLES_DF = pd.DataFrame.from_dict(
@@ -90,7 +98,7 @@ def extract_player_metrics(
     player_metrics: dict[str, dict] = {}
 
     # Get player position mapping
-    players_position_dict = players.get_players_position_group(dataset)
+    players_position_dict = match_data.get_players_position_group(dataset)
 
     for idx, player_name in enumerate(players_info_df["player_name"]):
         # Get specific player event data
@@ -106,130 +114,101 @@ def extract_player_metrics(
         player_minutes = players_info_df.at[idx, "minutes_played"]
 
         # Attacking metrics
-        goals = players.calculate_metric_for_player_dataset(
+        goals = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.SHOT,
             ShotResult.GOAL,
         )
-        assists = players.calculate_metric_for_player_dataset(
+        assists = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
             PassType.ASSIST,
         )
-        shots = players.calculate_metric_for_player_dataset(
+        shots = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.SHOT,
         )
-        shots_on_target = players.calculate_metric_for_player_dataset(
+        shots_on_target = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.SHOT,
-            [ShotResult.GOAL, ShotResult.BLOCKED, ShotResult.SAVED],
+            [ShotResult.GOAL, ShotResult.SAVED],
         )
-        dribbles = players.calculate_metric_for_player_dataset(
+        dribbles = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.TAKE_ON,
             TakeOnResult.COMPLETE,
         )
-        key_passes = players.calculate_metric_for_player_dataset(
+        key_passes = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
             PassType.SHOT_ASSIST,
         )
-        crosses = players.calculate_metric_for_player_dataset(
+        # Crosses and passes are attempts, as in the paper, whose accuracies are computed apart
+        crosses = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
-            PassResult.COMPLETE,
-            PassType.CROSS,
+            qualifier_filter=PassType.CROSS,
         )
 
         # Distribution metrics
-        passes = players.calculate_metric_for_player_dataset(
+        passes = event_metrics.calculate_metric_for_player_dataset(player_dataset, EventType.PASS)
+        completed_passes = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
         )
-        passing_accuracy = (
-            passes / players.calculate_metric_for_player_dataset(player_dataset, EventType.PASS)
-            if players.calculate_metric_for_player_dataset(player_dataset, EventType.PASS) > 0
-            else 0.0
+        passing_accuracy = completed_passes / passes if passes > 0 else None
+
+        short_passes = event_metrics.calculate_metric_for_player_dataset(
+            player_dataset,
+            EventType.PASS,
+            qualifier_filter=PassType.LONG_BALL,
+            exclude_qualifier=True,
         )
-        short_passes = players.calculate_metric_for_player_dataset(
+        completed_short_passes = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
             PassType.LONG_BALL,
             exclude_qualifier=True,
         )
-        short_passing_accuracy = (
-            (
-                short_passes
-                / players.calculate_metric_for_player_dataset(
-                    player_dataset,
-                    EventType.PASS,
-                    qualifier_filter=PassType.LONG_BALL,
-                    exclude_qualifier=True,
-                )
-            )
-            if players.calculate_metric_for_player_dataset(
-                player_dataset,
-                EventType.PASS,
-                qualifier_filter=PassType.LONG_BALL,
-                exclude_qualifier=True,
-            )
-            > 0
-            else 0.0
+        short_passing_accuracy = completed_short_passes / short_passes if short_passes > 0 else None
+
+        long_passes = event_metrics.calculate_metric_for_player_dataset(
+            player_dataset,
+            EventType.PASS,
+            qualifier_filter=PassType.LONG_BALL,
         )
-        long_passes = players.calculate_metric_for_player_dataset(
+        completed_long_passes = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
             PassType.LONG_BALL,
         )
-        long_passing_accuracy = (
-            (
-                long_passes
-                / players.calculate_metric_for_player_dataset(
-                    player_dataset,
-                    EventType.PASS,
-                    qualifier_filter=PassType.LONG_BALL,
-                )
-            )
-            if players.calculate_metric_for_player_dataset(
-                player_dataset,
-                EventType.PASS,
-                qualifier_filter=PassType.LONG_BALL,
-            )
-            > 0
-            else 0.0
-        )
+        long_passing_accuracy = completed_long_passes / long_passes if long_passes > 0 else None
 
         # Defensive metrics
-        balls_recovered = players.calculate_metric_for_player_dataset(
+        balls_recovered = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.RECOVERY,
         )
-        tackles = players.calculate_metric_for_player_dataset(
-            player_dataset,
-            EventType.DUEL,
-            DuelResult.WON,
-            [DuelType.GROUND, DuelType.SLIDING_TACKLE],
-        )
-        clearances = players.calculate_metric_for_player_dataset(
+        tackles = event_metrics.calculate_tackles_for_dataset(player_dataset, DuelResult.WON)
+        clearances = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.CLEARANCE,
         )
-        fouls_committed = players.calculate_metric_for_player_dataset(
+        fouls_committed = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.FOUL_COMMITTED,
         )
-        yellow_cards = players.calculate_metric_for_player_dataset(
+        yellow_cards = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.CARD,
             card_filter=CardType.FIRST_YELLOW,
         )
-        red_cards = players.calculate_metric_for_player_dataset(
+        red_cards = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.CARD,
             card_filter=[CardType.SECOND_YELLOW, CardType.RED],
@@ -264,104 +243,82 @@ def extract_player_metrics(
     return player_metrics
 
 
-def calculate_players_pentagonal_score(player_metrics: dict, FACTOR_VARIABLES_DF: pd.DataFrame) -> pd.DataFrame:
+def standardize_player_metrics(player_metrics_df: pd.DataFrame) -> pd.DataFrame:
     """
-    Calculate Pentagonal Score for each player.
+    Standardize the model variables with the mean and standard deviation of the tournament.
+
+    The coefficients of the Pentagonal Evaluation Model apply to standardized variables, so each variable of each
+    player and match is converted to a z-score using all the outfield player-match records of the tournament. A
+    passing accuracy without attempted passes is set to the mean, that is, a z-score of 0.
 
     Args:
-        player_metrics: A dictionary containing player metrics.
-        FACTOR_VARIABLES_DF: A DataFrame containing the factor variables for the Pentagonal Score calculation.
+        player_metrics_df: DataFrame with the metrics of each outfield player in each match of a tournament.
 
     Returns:
-        A DataFrame containing Pentagonal Scores for each player.
+        A DataFrame with the standardized variables.
     """
+    variables_df = player_metrics_df[FACTOR_VARIABLES_DF.index].astype(float)
+    standard_deviations = variables_df.std().replace(0, 1)
 
-    # Initialize list to hold players Pentagonal Scores
-    pentagonal_scores_list = []
+    return ((variables_df - variables_df.mean()) / standard_deviations).fillna(0.0)
 
-    for player, metrics in player_metrics.items():
-        player_points = 0
-        factor_scores = {}
 
-        for factor in FACTOR_VARIABLES_DF.columns:
-            factor_score = sum(
-                metrics[metric] * FACTOR_VARIABLES_DF.loc[metric, factor] for metric in FACTOR_VARIABLES_DF.index
-            )
-            factor_scores[factor] = factor_score
-            player_points += factor_score * FACTOR_COEFFICIENTS[factor]
+def calculate_players_pentagonal_score(player_metrics_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Calculate the Pentagonal Score of each outfield player in each match of a tournament.
 
-        # Append player Pentagonal Scores to list
-        pentagonal_scores_list.append(
-            {
-                "player": player,
-                "nickname": metrics["nickname"],
-                "team": metrics["team"],
-                "position": metrics["position"],
-                "pentagonal_score": player_points,
-                "f1": factor_scores["F1"],
-                "f2": factor_scores["F2"],
-                "f3": factor_scores["F3"],
-                "f4": factor_scores["F4"],
-                "f5": factor_scores["F5"],
-                "minutes_played": metrics["minutes_played"],
-                "goals": metrics["goals"],
-                "assists": metrics["assists"],
-                "shots": metrics["shots"],
-                "shots_on_target": metrics["shots_on_target"],
-                "dribbles": metrics["dribbles"],
-                "key_passes": metrics["key_passes"],
-                "crosses": metrics["crosses"],
-                "passes": metrics["passes"],
-                "passing_accuracy": metrics["passing_accuracy"],
-                "short_passes": metrics["short_passes"],
-                "short_passing_accuracy": metrics["short_passing_accuracy"],
-                "long_passes": metrics["long_passes"],
-                "long_passing_accuracy": metrics["long_passing_accuracy"],
-                "balls_recovered": metrics["balls_recovered"],
-                "tackles": metrics["tackles"],
-                "clearances": metrics["clearances"],
-                "fouls_committed": metrics["fouls_committed"],
-                "yellow_cards": metrics["yellow_cards"],
-                "red_cards": metrics["red_cards"],
-            }
-        )
+    Goalkeepers are excluded, since the model was built for forwards, midfielders and defenders only.
 
-    # Convert list to DataFrame
-    pentagonal_scores_df = pd.DataFrame(pentagonal_scores_list)
+    Args:
+        player_metrics_df: DataFrame with the metrics of each player in each match of a tournament.
 
-    # Sort by Pentagonal Scores and rank players
-    pentagonal_scores_df = pentagonal_scores_df.sort_values("pentagonal_score", ascending=False).reset_index(drop=True)
-    pentagonal_scores_df.insert(0, "rank", range(1, len(pentagonal_scores_df) + 1))
+    Returns:
+        A DataFrame with the factor scores and the Pentagonal Score of each outfield player in each match.
+    """
+    pentagonal_scores_df = player_metrics_df[player_metrics_df["position"] != "Goalkeeper"].reset_index(drop=True)
+
+    factor_scores_df = standardize_player_metrics(pentagonal_scores_df) @ FACTOR_VARIABLES_DF
+    factor_scores_df.columns = [factor.lower() for factor in FACTOR_VARIABLES_DF.columns]
+    pentagonal_score = sum(factor_scores_df[factor.lower()] * weight for factor, weight in FACTOR_COEFFICIENTS.items())
+
+    # Insert the score and the factor scores after the position column
+    position_index = pentagonal_scores_df.columns.get_loc("position")
+    pentagonal_scores_df.insert(position_index + 1, "pentagonal_score", pentagonal_score)
+    for offset, factor in enumerate(factor_scores_df.columns, start=2):
+        pentagonal_scores_df.insert(position_index + offset, factor, factor_scores_df[factor])
 
     return pentagonal_scores_df
 
 
-def get_match_pentagonal_scores(match_id: int) -> pd.DataFrame:
+def get_match_player_metrics(match_id: int) -> pd.DataFrame:
     """
-    Obtain Pentagonal Scores for all players in a given match.
+    Obtain the Pentagonal Evaluation Model metrics for all players in a given match.
 
     Args:
         match_id: StatsBomb match ID.
 
     Returns:
-        DataFrame containing Pentagonal Scores for each player in the match.
+        DataFrame containing the metrics of each player in the match.
     """
     # Load players info and match data
-    players_info_df = players.get_players_info(match_id)
-    dataset, _ = players.load_match_data(match_id)
+    players_info_df = match_data.get_players_info(match_id)
+    dataset = match_data.load_match_data(match_id)
 
     # Extract player metrics
     player_metrics = extract_player_metrics(dataset, players_info_df)
 
-    # Calculate Pentagonal Scores for players
-    pentagonal_scores_df = calculate_players_pentagonal_score(player_metrics, FACTOR_VARIABLES_DF)
+    player_metrics_df = pd.DataFrame.from_dict(player_metrics, orient="index").rename_axis("player").reset_index()
+    player_metrics_df.insert(0, "match_id", match_id)
 
-    return pentagonal_scores_df
+    return player_metrics_df
 
 
 def get_tournament_pentagonal_scores(tournament: dict) -> pd.DataFrame:
     """
     Obtain Pentagonal Scores for all players in a given tournament.
+
+    The metrics of all matches are collected first, since the variables are standardized with the mean and standard
+    deviation of the whole tournament before computing the score of each player in each match.
 
     Args:
         tournament: A dictionary containing competition and season IDs.
@@ -372,63 +329,32 @@ def get_tournament_pentagonal_scores(tournament: dict) -> pd.DataFrame:
     # Get all match IDs for the tournament
     match_ids = tournaments.get_all_match_ids(tournament)
 
-    # Initialize empty DataFrame to store tournament Pentagonal Scores
-    all_matches_pentagonal_scores_df = pd.DataFrame(
-        columns=[
-            "rank",
-            "player",
-            "nickname",
-            "team",
-            "position",
-            "pentagonal_score",
-            "f1",
-            "f2",
-            "f3",
-            "f4",
-            "f5",
-            "minutes_played",
-            "goals",
-            "assists",
-            "shots",
-            "shots_on_target",
-            "dribbles",
-            "key_passes",
-            "crosses",
-            "passes",
-            "passing_accuracy",
-            "short_passes",
-            "short_passing_accuracy",
-            "long_passes",
-            "long_passing_accuracy",
-            "balls_recovered",
-            "tackles",
-            "clearances",
-            "fouls_committed",
-            "yellow_cards",
-            "red_cards",
-        ]
+    # Collect the metrics of each player in each match of the tournament
+    all_matches_metrics_df = pd.concat(
+        [
+            get_match_player_metrics(match_id)
+            for match_id in tqdm(
+                match_ids, desc=f"Calculating Pentagonal Scores for matches in {tournament['label']}", ncols=150
+            )
+        ],
+        ignore_index=True,
     )
 
-    # Calculate Pentagonal Scores for each match and concatenate results
-    for match_id in tqdm(
-        match_ids, desc=f"Calculating Pentagonal Scores for matches in {tournament['label']}", ncols=150
-    ):
-        match_pentagonal_scores_df = get_match_pentagonal_scores(match_id)
+    # Calculate the Pentagonal Score of each outfield player in each match
+    all_matches_pentagonal_scores_df = calculate_players_pentagonal_score(all_matches_metrics_df)
 
-        # Save match Pentagonal Scores to CSV
+    # Save match Pentagonal Scores to CSV
+    for match_id, match_pentagonal_scores_df in all_matches_pentagonal_scores_df.groupby("match_id"):
+        match_pentagonal_scores_df = (
+            match_pentagonal_scores_df.drop(columns="match_id")
+            .sort_values("pentagonal_score", ascending=False)
+            .reset_index(drop=True)
+        )
+        match_pentagonal_scores_df.insert(0, "rank", range(1, len(match_pentagonal_scores_df) + 1))
         match_filename = (
             paths.PENTAGONAL_SCORE_OUTPUT_DIR / tournament["label"] / f"match_{match_id}_pentagonal_scores.csv"
         )
         match_pentagonal_scores_df.to_csv(match_filename, index=False)
-
-        # Combine match Pentagonal Scores into all matches DataFrame
-        if all_matches_pentagonal_scores_df.empty:
-            all_matches_pentagonal_scores_df = match_pentagonal_scores_df
-        else:
-            all_matches_pentagonal_scores_df = pd.concat(
-                [all_matches_pentagonal_scores_df, match_pentagonal_scores_df],
-                ignore_index=True,
-            )
 
     # Aggregate Pentagonal Scores for players across all matches in the tournament
     tournament_pentagonal_scores_df = (
