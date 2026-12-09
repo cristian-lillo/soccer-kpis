@@ -4,6 +4,7 @@ This script calculates VAEP values for soccer actions and aggregates them to com
 """
 
 import warnings
+from pathlib import Path
 
 import pandas as pd
 import socceraction.vaep.features as fs
@@ -61,12 +62,15 @@ def build_spadl_store(tournaments_list: list[dict]) -> None:
         all_players_list.append(SBL.players(game.game_id))  # type: ignore
         game_events_df = SBL.events(game.game_id)  # type: ignore
 
-        game_actions_dict[game.game_id] = spadl.statsbomb.convert_to_actions(
+        game_actions = spadl.statsbomb.convert_to_actions(
             game_events_df,
             home_team_id=game.home_team_id,  # type: ignore
             xy_fidelity_version=1,
             shot_fidelity_version=1,
         )
+
+        # Penalty shootouts are not part of the match, so their actions are left out
+        game_actions_dict[game.game_id] = game_actions[game_actions["period_id"] != 5].reset_index(drop=True)
 
     all_teams_df = pd.concat(all_teams_list).drop_duplicates(subset="team_id")
     all_players_df = pd.concat(all_players_list)
@@ -94,6 +98,25 @@ def build_spadl_store(tournaments_list: list[dict]) -> None:
             spadl_store[f"actions/game_{game_id}"] = game_actions
 
 
+def mark_own_goals_as_shots(actions: pd.DataFrame) -> pd.DataFrame:
+    """
+    Mark own goals as shots, so the labels and the scoreline features count them.
+
+    The labels and the scoreline features of socceraction only count own goals made with a shot, but its StatsBomb
+    converter records own goals as bad touches.
+
+    Args:
+        actions: The actions of a game, with their names.
+
+    Returns:
+        A copy of the actions where own goals have the shot action type name.
+    """
+    actions = actions.copy()
+    is_own_goal = actions["result_id"] == spadl.config.results.index("owngoal")
+    actions.loc[is_own_goal, "type_name"] = "shot"
+    return actions
+
+
 def generate_features(all_games_df: pd.DataFrame) -> None:
     """
     Generates features for the specified games and saves them to an HDF5 file.
@@ -108,7 +131,6 @@ def generate_features(all_games_df: pd.DataFrame) -> None:
         fs.bodypart_onehot,
         fs.result,
         fs.result_onehot,
-        fs.goalscore,
         fs.startlocation,
         fs.endlocation,
         fs.movement,
@@ -126,11 +148,14 @@ def generate_features(all_games_df: pd.DataFrame) -> None:
             desc=f"Generating and storing features in {paths.FEATURES_H5}",
             ncols=150,
         ):
-            game_actions = spadl_store[f"actions/game_{game.game_id}"]
-            gamestates = fs.gamestates(spadl.add_names(game_actions), 3)  # type: ignore
+            game_actions = spadl.add_names(spadl_store[f"actions/game_{game.game_id}"])  # type: ignore
+            gamestates = fs.gamestates(game_actions, 3)  # type: ignore
             gamestates = fs.play_left_to_right(gamestates, game.home_team_id)  # type: ignore
 
-            X = pd.concat([fn(gamestates) for fn in x_fns], axis=1)
+            # The scoreline counts own goals too
+            scoreline_gamestates = fs.gamestates(mark_own_goals_as_shots(game_actions), 3)  # type: ignore
+
+            X = pd.concat([fn(gamestates) for fn in x_fns] + [fs.goalscore(scoreline_gamestates)], axis=1)
             feature_store.put(f"game_{game.game_id}", X, format="table")
 
 
@@ -141,11 +166,6 @@ def generate_labels(all_games_df: pd.DataFrame) -> None:
     Args:
         all_games_df: A DataFrame containing information about the games for which to generate labels.
     """
-    y_fns = [
-        lab.scores,
-        lab.concedes,
-        lab.goal_from_shot,
-    ]
 
     with pd.HDFStore(paths.SPADL_H5) as spadl_store, pd.HDFStore(paths.LABELS_H5) as label_store:
         for game in tqdm(
@@ -153,9 +173,14 @@ def generate_labels(all_games_df: pd.DataFrame) -> None:
             desc=f"Computing and storing labels in {paths.LABELS_H5}",
             ncols=150,
         ):
-            game_actions = spadl_store[f"actions/game_{game.game_id}"]
+            game_actions = spadl.add_names(spadl_store[f"actions/game_{game.game_id}"])  # type: ignore
 
-            Y = pd.concat([fn(spadl.add_names(game_actions)) for fn in y_fns], axis=1)  # type: ignore
+            # A goal scored or conceded within the next actions includes own goals
+            labelled_actions = mark_own_goals_as_shots(game_actions)
+            Y = pd.concat(
+                [lab.scores(labelled_actions), lab.concedes(labelled_actions), lab.goal_from_shot(game_actions)],
+                axis=1,
+            )
             label_store.put(f"game_{game.game_id}", Y, format="table")
 
 
@@ -185,11 +210,12 @@ def get_X_and_Y(train_games_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFram
         fs.startpolar,
         fs.endpolar,
         fs.team,
-        # fs.time,
+        fs.time,
         fs.time_delta,
         # fs.actiontype_result_onehot,
     ]
-    x_cols = fs.feature_column_names(x_fns, nb_prev_actions=1)
+    # The game state is made of the current action and the two previous ones
+    x_cols = fs.feature_column_names(x_fns, nb_prev_actions=3)
     x_list = []
 
     for game_id in tqdm(train_games_df.game_id, desc="Selecting features", ncols=150):
@@ -483,22 +509,42 @@ def get_tournament_vaep_values(tournament: dict, actions_vaep_df: pd.DataFrame) 
     return tournament_vaep_df
 
 
+def get_model_filepath(label: str) -> Path:
+    """Return the file where the classifier of a label (scores or concedes) is saved."""
+    return paths.SOCCERACTION_DIR / f"vaep_{label}_model.json"
+
+
+def train() -> None:
+    """
+    Train the VAEP classifiers: build the SPADL actions, their features and labels, and fit a single model with
+    all matches. The classifiers are saved to rate those same matches.
+    """
+    build_spadl_store(tournaments.ALL_TOURNAMENTS)
+
+    all_games_df = pd.read_hdf(paths.SPADL_H5, "games")
+
+    generate_features(all_games_df)  # type: ignore
+    generate_labels(all_games_df)  # type: ignore
+
+    X, Y = get_X_and_Y(all_games_df)  # type: ignore
+    models = train_models(X, Y)
+
+    for label, model in models.items():
+        model.save_model(get_model_filepath(label))
+
+
 def main():
-    # build_spadl_store(tournaments.ALL_TOURNAMENTS)
+    # Estimate the scoring and conceding probabilities of every action with the trained classifiers
+    all_games_df = pd.read_hdf(paths.SPADL_H5, "games")
+    X, Y = get_X_and_Y(all_games_df)  # type: ignore
 
-    # all_games_df = pd.read_hdf(paths.SPADL_H5, "games")
+    models = {}
+    for label in Y.columns:
+        models[label] = xgb.XGBClassifier(enable_categorical=True)
+        models[label].load_model(get_model_filepath(label))
 
-    # generate_features(all_games_df)  # type: ignore
-    # generate_labels(all_games_df)  # type: ignore
-
-    # train_games_df = all_games_df  # For now, using all data for training
-    # X, Y = get_X_and_Y(train_games_df)  # type: ignore
-    # models = train_models(X, Y)
-
-    # test_x, test_y = X, Y # For now, using the same data for testing
-    # y_hat = evaluate_models(models, test_x, test_y)  # type: ignore
-
-    # save_models_predictions(all_games_df, y_hat)
+    y_hat = evaluate_models(models, X, Y)  # type: ignore
+    save_models_predictions(all_games_df, y_hat)  # type: ignore
 
     actions_vaep_df = calculate_actions_vaep_values()
 
