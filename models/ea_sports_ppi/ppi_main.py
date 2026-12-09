@@ -2,13 +2,14 @@
 Module to calculate the EA Sports Player Performance Index (PPI) for any match and player.
 """
 
+import math
 import warnings
 
+import numpy as np
 import pandas as pd
 from kloppy.domain import (
     CardType,
     DuelResult,
-    DuelType,
     EventDataset,
     EventType,
     InterceptionResult,
@@ -19,7 +20,8 @@ from kloppy.domain import (
 )
 from tqdm import tqdm
 
-from config import paths, players, tournaments
+from config import paths, tournaments
+from scripts import event_metrics, match_data
 
 # Ignore specific warnings for cleaner output
 warnings.filterwarnings(
@@ -34,7 +36,8 @@ warnings.filterwarnings(
     category=UserWarning,
 )
 
-# Coefficients and points used in PPI calculation
+# Coefficients of the shot rate model (expected shots of a team in a match). The "opposition" coefficients measure
+# how the actions of the opponent change the expected shots of the team
 MODEL_COEFFICIENTS = {
     "crosses": 0.519,
     "dribbles": 0.118,
@@ -47,6 +50,31 @@ MODEL_COEFFICIENTS = {
     "constant": 6.463,
 }
 
+# Player actions that change the expected shots of their own team, and of the opponent
+OWN_SHOT_RATE_ACTIONS = {"crosses": "crosses", "dribbles": "dribbles", "passes": "passes"}
+OPPONENT_SHOT_RATE_ACTIONS = {
+    "interceptions": "opp_interceptions",
+    "yellow_cards": "opp_yellows",
+    "red_cards": "opp_reds",
+    "clearances": "opp_clearances",
+}
+
+# Upper limit of goals per team when computing the expected points of a match
+MAX_GOALS = 20
+
+# Player actions saved in the output files
+PLAYER_ACTION_COLUMNS = [
+    "crosses",
+    "dribbles",
+    "passes",
+    "interceptions",
+    "yellow_cards",
+    "red_cards",
+    "clearances",
+    "tackles_won",
+    "tackles_lost",
+]
+
 POINTS = {"WIN": 3, "DRAW": 1, "LOSS": 0, "PER_GAME": 1.34, "PER_GOAL": 1.039, "PER_ASSIST": 1.039}
 
 CLEAN_SHEET_POINTS = {"Goalkeeper": 0.585, "Defender": 0.364, "Midfielder": 0.150, "Attacker": 0.071}
@@ -54,29 +82,68 @@ CLEAN_SHEET_POINTS = {"Goalkeeper": 0.585, "Defender": 0.364, "Midfielder": 0.15
 INDEX_WEIGHTS = {"I1": 0.25, "I2": 0.375, "I3": 0.125, "I4": 0.125, "I5": 0.0625, "I6": 0.0625}
 
 
-def calculate_tackle_win_ratio(team_dataset: EventDataset) -> float:
+def count_action_metrics(dataset: EventDataset) -> dict[str, int]:
+    """
+    Count the actions of the shot rate model in a player or team dataset.
+
+    Args:
+        dataset: The event dataset of a player or a team.
+
+    Returns:
+        A dictionary mapping each action to its count.
+    """
+    return {
+        "crosses": event_metrics.calculate_metric_for_player_dataset(
+            dataset,
+            EventType.PASS,
+            PassResult.COMPLETE,
+            PassType.CROSS,
+        ),
+        "dribbles": event_metrics.calculate_metric_for_player_dataset(
+            dataset,
+            EventType.TAKE_ON,
+            TakeOnResult.COMPLETE,
+        ),
+        "passes": event_metrics.calculate_metric_for_player_dataset(
+            dataset,
+            EventType.PASS,
+            PassResult.COMPLETE,
+        ),
+        "interceptions": event_metrics.calculate_metric_for_player_dataset(
+            dataset,
+            EventType.INTERCEPTION,
+            InterceptionResult.SUCCESS,
+        ),
+        "yellow_cards": event_metrics.calculate_metric_for_player_dataset(
+            dataset,
+            EventType.CARD,
+            card_filter=CardType.FIRST_YELLOW,
+        ),
+        "red_cards": event_metrics.calculate_metric_for_player_dataset(
+            dataset,
+            EventType.CARD,
+            card_filter=[CardType.SECOND_YELLOW, CardType.RED],
+        ),
+        "clearances": event_metrics.calculate_metric_for_player_dataset(
+            dataset,
+            EventType.CLEARANCE,
+        ),
+        "tackles_won": event_metrics.calculate_tackles_for_dataset(dataset, DuelResult.WON),
+        "tackles_lost": event_metrics.calculate_tackles_for_dataset(dataset, DuelResult.LOST),
+    }
+
+
+def calculate_tackle_win_ratio(won_tackles: int, lost_tackles: int) -> float:
     """
     Calculate the tackle win ratio for a team: tackles won divided by tackles lost.
 
     Args:
-        team_dataset: The event dataset containing team data.
+        won_tackles: Number of tackles won by the team.
+        lost_tackles: Number of tackles lost by the team.
 
     Returns:
         The tackle win ratio as a float rounded to two decimal places.
     """
-    won_tackles = players.calculate_metric_for_player_dataset(
-        team_dataset,
-        EventType.DUEL,
-        DuelResult.WON,
-        DuelType.GROUND,
-    )
-    lost_tackles = players.calculate_metric_for_player_dataset(
-        team_dataset,
-        EventType.DUEL,
-        DuelResult.LOST,
-        DuelType.GROUND,
-    )
-
     # Handle division by zero: if no tackles were lost, return a ratio of 1.0
     if lost_tackles == 0:
         return 1.0
@@ -84,12 +151,123 @@ def calculate_tackle_win_ratio(team_dataset: EventDataset) -> float:
         return round(won_tackles / lost_tackles, 2)
 
 
+def calculate_expected_shots(team: dict, opponent: dict) -> float:
+    """Calculate the expected shots of a team with the shot rate model, from the actions of both teams."""
+    return (
+        MODEL_COEFFICIENTS["constant"]
+        + sum(MODEL_COEFFICIENTS[coefficient] * team[action] for action, coefficient in OWN_SHOT_RATE_ACTIONS.items())
+        + sum(
+            MODEL_COEFFICIENTS[coefficient] * opponent[action]
+            for action, coefficient in OPPONENT_SHOT_RATE_ACTIONS.items()
+        )
+        + MODEL_COEFFICIENTS["opp_tackle_win_ratio"] * opponent["tackle_win_ratio"]
+    )
+
+
+def calculate_poisson_probabilities(rate: float) -> np.ndarray:
+    """Calculate the probabilities of scoring 0 to MAX_GOALS goals with a Poisson distribution."""
+    rate = max(rate, 1e-6)
+    return np.array([math.exp(-rate + goals * math.log(rate) - math.lgamma(goals + 1)) for goals in range(MAX_GOALS + 1)])
+
+
+def calculate_expected_points_derivatives(team_rate: float, opponent_rate: float) -> tuple[float, float]:
+    """
+    Calculate how the expected league points of a team change with the expected goals of each team.
+
+    The goals of both teams follow independent Poisson distributions, and the expected points are three times the
+    probability of winning plus the probability of drawing.
+
+    Args:
+        team_rate: Expected goals of the team.
+        opponent_rate: Expected goals of the opponent.
+
+    Returns:
+        The derivatives of the expected points with respect to the expected goals of the team and of the opponent.
+    """
+    team_probabilities = calculate_poisson_probabilities(team_rate)
+    opponent_probabilities = calculate_poisson_probabilities(opponent_rate)
+
+    # League points of each scoreline, with the team goals as rows and the opponent goals as columns
+    goals = np.arange(MAX_GOALS + 1)
+    scoreline_points = np.where(
+        goals[:, None] > goals[None, :],
+        POINTS["WIN"],
+        np.where(goals[:, None] == goals[None, :], POINTS["DRAW"], POINTS["LOSS"]),
+    )
+
+    # The derivative of the probability of k goals with respect to the rate is P(k - 1) - P(k)
+    team_derivatives = -np.diff(team_probabilities, prepend=0.0)
+    opponent_derivatives = -np.diff(opponent_probabilities, prepend=0.0)
+
+    team_rate_derivative = team_derivatives @ scoreline_points @ opponent_probabilities
+    opponent_rate_derivative = team_probabilities @ scoreline_points @ opponent_derivatives
+    return float(team_rate_derivative), float(opponent_rate_derivative)
+
+
+def calculate_match_contribution(
+    metrics: dict,
+    team: dict,
+    opponent: dict,
+    shot_effectiveness: float,
+) -> float:
+    """
+    Calculate the match contribution of a player (subindex 1), before rescaling.
+
+    Each action of the player is worth the change in the expected league points of their team when that action
+    increases by one. Crosses, dribbles and passes increase the expected shots of the team, while interceptions,
+    clearances, cards and tackles change the expected shots of the opponent. Expected shots become expected goals
+    through the shot effectiveness.
+
+    Args:
+        metrics: Actions of the player.
+        team: Actions of the player's team.
+        opponent: Actions of the opponent.
+        shot_effectiveness: Probability of scoring a goal with a shot.
+
+    Returns:
+        The match contribution of the player.
+    """
+    team_rate = shot_effectiveness * calculate_expected_shots(team, opponent)
+    opponent_rate = shot_effectiveness * calculate_expected_shots(opponent, team)
+    team_rate_derivative, opponent_rate_derivative = calculate_expected_points_derivatives(team_rate, opponent_rate)
+
+    # Change in expected points for one extra shot of the team, and for one extra shot of the opponent
+    team_shot_value = team_rate_derivative * shot_effectiveness
+    opponent_shot_value = opponent_rate_derivative * shot_effectiveness
+
+    contribution = team_shot_value * sum(
+        MODEL_COEFFICIENTS[coefficient] * metrics[action] for action, coefficient in OWN_SHOT_RATE_ACTIONS.items()
+    )
+    contribution += opponent_shot_value * sum(
+        MODEL_COEFFICIENTS[coefficient] * metrics[action] for action, coefficient in OPPONENT_SHOT_RATE_ACTIONS.items()
+    )
+
+    # The team tackle win ratio (won / lost) increases by 1 / lost for each tackle won,
+    # and decreases by won / lost^2 for each tackle lost
+    team_tackles_lost = max(team["tackles_lost"], 1)
+    tackle_ratio_change = (
+        metrics["tackles_won"] / team_tackles_lost - metrics["tackles_lost"] * team["tackles_won"] / team_tackles_lost**2
+    )
+    contribution += opponent_shot_value * MODEL_COEFFICIENTS["opp_tackle_win_ratio"] * tackle_ratio_change
+
+    return contribution
+
+
+def get_match_points(team_goals: int, opponent_goals: int) -> int:
+    """Return the league points of a team given the match score."""
+    if team_goals > opponent_goals:
+        return POINTS["WIN"]
+    if team_goals == opponent_goals:
+        return POINTS["DRAW"]
+    return POINTS["LOSS"]
+
+
 def extract_player_metrics(
     dataset: EventDataset,
     players_info_df: pd.DataFrame,
 ) -> dict[str, dict[str, str | int]]:
     """
-    Extract player metrics: minutes played, goals, assists, crosses, dribbles and passes.
+    Extract player metrics: minutes played, goals, assists and the actions of the shot rate model.
 
     Args:
         dataset: The event dataset containing player data.
@@ -101,7 +279,7 @@ def extract_player_metrics(
     player_metrics = {}
 
     # Get player position mapping
-    players_position_dict = players.get_players_position_group(dataset)
+    players_position_dict = match_data.get_players_position_group(dataset)
 
     # Get unique teams to identify opponent team
     teams = players_info_df["team_name"].unique()
@@ -121,32 +299,16 @@ def extract_player_metrics(
         opponent_team = teams[teams != player_team].item()
 
         # Get player metrics
-        goals = players.calculate_metric_for_player_dataset(
+        goals = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.SHOT,
             ShotResult.GOAL,
         )
-        assists = players.calculate_metric_for_player_dataset(
+        assists = event_metrics.calculate_metric_for_player_dataset(
             player_dataset,
             EventType.PASS,
             PassResult.COMPLETE,
             PassType.ASSIST,
-        )
-        crosses = players.calculate_metric_for_player_dataset(
-            player_dataset,
-            EventType.PASS,
-            PassResult.COMPLETE,
-            PassType.CROSS,
-        )
-        dribbles = players.calculate_metric_for_player_dataset(
-            player_dataset,
-            EventType.TAKE_ON,
-            TakeOnResult.COMPLETE,
-        )
-        passes = players.calculate_metric_for_player_dataset(
-            player_dataset,
-            EventType.PASS,
-            PassResult.COMPLETE,
         )
 
         player_metrics[player_name] = {
@@ -157,9 +319,7 @@ def extract_player_metrics(
             "minutes_played": player_minutes,
             "goals": goals,
             "assists": assists,
-            "crosses": crosses,
-            "dribbles": dribbles,
-            "passes": passes,
+            **count_action_metrics(player_dataset),
         }
 
     return player_metrics
@@ -170,7 +330,8 @@ def extract_team_metrics(
     team_minutes_dict: dict[str, int],
 ) -> dict[str, dict[str, str | int | float]]:
     """
-    Extract team metrics: total minutes, goals, yellow cards, red cards, interceptions, clearances, tackle win ratio.
+    Extract team metrics: total minutes, goals, shots, goals from shots, the actions of the shot rate model and
+    the tackle win ratio.
 
     Args:
         dataset: EventDataset containing the match data.
@@ -180,7 +341,7 @@ def extract_team_metrics(
         A dictionary mapping team names to their metrics.
     """
     team_metrics = {}
-    teams_goals = players.get_teams_goals(dataset)
+    teams_goals = event_metrics.get_teams_goals(dataset)
 
     for team in dataset.metadata.teams:
         # Get specific team event data
@@ -192,47 +353,32 @@ def extract_team_metrics(
         )
 
         # Get team metrics
-        goals = teams_goals[team_name]
-        yellow_cards = players.calculate_metric_for_player_dataset(
-            team_dataset,
-            EventType.CARD,
-            card_filter=CardType.FIRST_YELLOW,
-        )
-        red_cards = players.calculate_metric_for_player_dataset(
-            team_dataset,
-            EventType.CARD,
-            card_filter=[CardType.SECOND_YELLOW, CardType.RED],
-        )
-        interceptions = players.calculate_metric_for_player_dataset(
-            team_dataset,
-            EventType.INTERCEPTION,
-            InterceptionResult.SUCCESS,
-        )
-        clearances = players.calculate_metric_for_player_dataset(
-            team_dataset,
-            EventType.CLEARANCE,
-        )
+        action_metrics = count_action_metrics(team_dataset)
 
         team_metrics[team_name] = {
             "total_minutes": team_minutes_dict[team_name],
-            "goals": goals,
-            "yellow_cards": yellow_cards,
-            "red_cards": red_cards,
-            "interceptions": interceptions,
-            "clearances": clearances,
-            "tackle_win_ratio": calculate_tackle_win_ratio(team_dataset),
+            "goals": teams_goals[team_name],
+            "shots": event_metrics.calculate_metric_for_player_dataset(team_dataset, EventType.SHOT),
+            "shot_goals": event_metrics.calculate_metric_for_player_dataset(team_dataset, EventType.SHOT, ShotResult.GOAL),
+            **action_metrics,
+            "tackle_win_ratio": calculate_tackle_win_ratio(action_metrics["tackles_won"], action_metrics["tackles_lost"]),
         }
 
     return team_metrics
 
 
-def calculate_players_performance_index(player_metrics: dict[str, dict], team_metrics: dict[str, dict]) -> pd.DataFrame:
+def calculate_players_performance_index(
+    player_metrics: dict[str, dict],
+    team_metrics: dict[str, dict],
+    index_1_scale: float,
+) -> pd.DataFrame:
     """
     Calculate the Player Performance Index (PPI) for each player based on their metrics and team metrics.
 
     Args:
-        player_metrics: A dictionary mapping player names to their metrics.
+        player_metrics: A dictionary mapping player names to their metrics, including their match contribution.
         team_metrics: A dictionary mapping team names to their metrics.
+        index_1_scale: Factor that rescales the match contributions of the tournament to its league points.
 
     Returns:
         DataFrame containing PPI scores for each player.
@@ -242,32 +388,16 @@ def calculate_players_performance_index(player_metrics: dict[str, dict], team_me
     for player, metrics in player_metrics.items():
         # Extract metrics
         player_team, opponent_team = metrics["team"], metrics["opponent_team"]
-        opp_metrics = team_metrics[opponent_team]
         team_goals, opponent_goals = team_metrics[player_team]["goals"], team_metrics[opponent_team]["goals"]
 
         # Calculate minutes ratio once
         minutes_ratio = round(metrics["minutes_played"] / team_metrics[player_team]["total_minutes"], 2)
 
         # Subindex 1: Modelling Match Outcome
-        index_1 = (
-            MODEL_COEFFICIENTS["constant"]
-            + metrics["crosses"] * MODEL_COEFFICIENTS["crosses"]
-            + metrics["dribbles"] * MODEL_COEFFICIENTS["dribbles"]
-            + metrics["passes"] * MODEL_COEFFICIENTS["passes"]
-            + opp_metrics["interceptions"] * MODEL_COEFFICIENTS["opp_interceptions"]
-            + opp_metrics["yellow_cards"] * MODEL_COEFFICIENTS["opp_yellows"]
-            + opp_metrics["red_cards"] * MODEL_COEFFICIENTS["opp_reds"]
-            + opp_metrics["tackle_win_ratio"] * MODEL_COEFFICIENTS["opp_tackle_win_ratio"]
-            + opp_metrics["clearances"] * MODEL_COEFFICIENTS["opp_clearances"]
-        )
+        index_1 = metrics["match_contribution"] * index_1_scale
 
         # Subindex 2: Points-Sharing Index
-        if team_goals > opponent_goals:
-            index_2 = minutes_ratio * POINTS["WIN"]
-        elif team_goals == opponent_goals:
-            index_2 = minutes_ratio * POINTS["DRAW"]
-        else:
-            index_2 = minutes_ratio * POINTS["LOSS"]
+        index_2 = minutes_ratio * get_match_points(team_goals, opponent_goals)
 
         # Subindex 3: Appearance Index
         index_3 = minutes_ratio * POINTS["PER_GAME"]
@@ -301,17 +431,11 @@ def calculate_players_performance_index(player_metrics: dict[str, dict], team_me
                 "team": metrics["team"],
                 "position": metrics["position"],
                 "index_score": player_index,
+                "index_1": round(index_1, 4),
                 "minutes_played": metrics["minutes_played"],
                 "goals": metrics["goals"],
                 "assists": metrics["assists"],
-                "crosses": metrics["crosses"],
-                "dribbles": metrics["dribbles"],
-                "passes": metrics["passes"],
-                "opposition_interceptions": opp_metrics["interceptions"],
-                "opposition_yellow_cards": opp_metrics["yellow_cards"],
-                "opposition_red_cards": opp_metrics["red_cards"],
-                "opposition_tackle_win_ratio": opp_metrics["tackle_win_ratio"],
-                "opposition_clearances": opp_metrics["clearances"],
+                **{column: metrics[column] for column in PLAYER_ACTION_COLUMNS},
             }
         )
 
@@ -323,36 +447,37 @@ def calculate_players_performance_index(player_metrics: dict[str, dict], team_me
     return ranked_ppi_df
 
 
-def get_match_ppi_scores(match_id: int) -> pd.DataFrame:
+def get_match_metrics(match_id: int) -> tuple[dict[str, dict], dict[str, dict]]:
     """
-    Obtain PPI scores for all players in a given match.
+    Obtain the player and team metrics of a given match.
 
     Args:
         match_id: StatsBomb match ID.
 
     Returns:
-        DataFrame containing PPI scores for each player in the match.
+        The player metrics and the team metrics of the match.
     """
     # Load players info and team minutes
-    players_info_df = players.get_players_info(match_id)
+    players_info_df = match_data.get_players_info(match_id)
     team_minutes_dict = players_info_df.groupby("team_name")["minutes_played"].sum().to_dict()  # type: ignore
 
     # Load match data
-    dataset, _ = players.load_match_data(match_id)
+    dataset = match_data.load_match_data(match_id)
 
     # Extract metrics
     player_metrics = extract_player_metrics(dataset, players_info_df)
     team_metrics = extract_team_metrics(dataset, team_minutes_dict)  # type: ignore
 
-    # Calculate PPI for players
-    ppi_df = calculate_players_performance_index(player_metrics, team_metrics)
-
-    return ppi_df
+    return player_metrics, team_metrics
 
 
 def get_tournament_ppi_scores(tournament: dict) -> pd.DataFrame:
     """
     Obtain PPI scores for all players in a given tournament.
+
+    The match contributions (subindex 1) need two tournament values: the shot effectiveness, which is the share of
+    shots that end in a goal, and the rescaling factor, which makes the contributions of all players add up to the
+    league points won in the tournament.
 
     Args:
         tournament: A dictionary containing competition and season IDs.
@@ -360,45 +485,50 @@ def get_tournament_ppi_scores(tournament: dict) -> pd.DataFrame:
     Returns:
         DataFrame containing PPI scores for each player in the tournament.
     """
-    # Get all match IDs for the tournament
+    # Get the metrics of all matches in the tournament
     match_ids = tournaments.get_all_match_ids(tournament)
+    matches_metrics = {
+        match_id: get_match_metrics(match_id)
+        for match_id in tqdm(match_ids, desc=f"Calculating PPI for matches in {tournament['label']}", ncols=150)
+    }
 
-    # Initialize empty DataFrame to store tournament PPI scores
-    all_matches_ppi_df = pd.DataFrame(
-        columns=[
-            "rank",
-            "player",
-            "nickname",
-            "team",
-            "position",
-            "index_score",
-            "minutes_played",
-            "goals",
-            "assists",
-            "crosses",
-            "dribbles",
-            "passes",
-            "opposition_interceptions",
-            "opposition_yellow_cards",
-            "opposition_red_cards",
-            "opposition_tackle_win_ratio",
-            "opposition_clearances",
-        ]
+    # Shot effectiveness of the tournament, held constant across teams and matches
+    all_team_metrics = [team for _, team_metrics in matches_metrics.values() for team in team_metrics.values()]
+    shot_effectiveness = sum(team["shot_goals"] for team in all_team_metrics) / sum(
+        team["shots"] for team in all_team_metrics
     )
 
+    # Match contributions of each player, before rescaling
+    total_contribution = 0.0
+    total_league_points = 0
+    for player_metrics, team_metrics in matches_metrics.values():
+        for metrics in player_metrics.values():
+            metrics["match_contribution"] = calculate_match_contribution(
+                metrics,
+                team_metrics[metrics["team"]],
+                team_metrics[metrics["opponent_team"]],
+                shot_effectiveness,
+            )
+            total_contribution += metrics["match_contribution"]
+
+        team_goals = [team["goals"] for team in team_metrics.values()]
+        total_league_points += get_match_points(team_goals[0], team_goals[1]) + get_match_points(
+            team_goals[1], team_goals[0]
+        )
+
+    index_1_scale = total_league_points / total_contribution
+
     # Calculate PPI for each match and concatenate results
-    for match_id in tqdm(match_ids, desc=f"Calculating PPI for matches in {tournament['label']}", ncols=150):
-        match_ppi_df = get_match_ppi_scores(match_id)
+    match_ppi_dfs = []
+    for match_id, (player_metrics, team_metrics) in matches_metrics.items():
+        match_ppi_df = calculate_players_performance_index(player_metrics, team_metrics, index_1_scale)
 
         # Save match PPI scores to CSV
         match_filename = paths.EA_SPORTS_PPI_OUTPUT_DIR / tournament["label"] / f"match_{match_id}_ppi_scores.csv"
         match_ppi_df.to_csv(match_filename, index=False)
+        match_ppi_dfs.append(match_ppi_df)
 
-        # Combine match PPI scores into all matches DataFrame
-        if all_matches_ppi_df.empty:
-            all_matches_ppi_df = match_ppi_df
-        else:
-            all_matches_ppi_df = pd.concat([all_matches_ppi_df, match_ppi_df], ignore_index=True)
+    all_matches_ppi_df = pd.concat(match_ppi_dfs, ignore_index=True)
 
     # Aggregate PPI scores for players across all matches in the tournament
     tournament_ppi_df = (
@@ -410,12 +540,11 @@ def get_tournament_ppi_scores(tournament: dict) -> pd.DataFrame:
             {
                 "position": lambda x: x.mode().loc[0],
                 "index_score": "sum",
+                "index_1": "sum",
                 "minutes_played": "sum",
                 "goals": "sum",
                 "assists": "sum",
-                "crosses": "sum",
-                "dribbles": "sum",
-                "passes": "sum",
+                **{column: "sum" for column in PLAYER_ACTION_COLUMNS},
             }
         )
         .sort_values("index_score", ascending=False)
